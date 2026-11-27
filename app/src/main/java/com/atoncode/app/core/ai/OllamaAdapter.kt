@@ -221,6 +221,21 @@ class OllamaAdapter(
                     add(buildJsonObject {
                         put("role", msg.role)
                         put("content", msg.content)
+                        if (msg.role == "assistant" && msg.toolCalls.isNotEmpty()) {
+                            put("tool_calls", buildJsonArray {
+                                msg.toolCalls.forEach { tc ->
+                                    val argsObj = runCatching {
+                                        json.decodeFromString(JsonObject.serializer(), tc.argumentsJson.ifBlank { "{}" })
+                                    }.getOrElse { buildJsonObject {} }
+                                    add(buildJsonObject {
+                                        put("function", buildJsonObject {
+                                            put("name", tc.name)
+                                            put("arguments", argsObj)
+                                        })
+                                    })
+                                }
+                            })
+                        }
                         if (msg.attachments.isNotEmpty()) {
                             put("images", buildJsonArray {
                                 msg.attachments.forEach { att -> add(kotlinx.serialization.json.JsonPrimitive(att.base64Data)) }

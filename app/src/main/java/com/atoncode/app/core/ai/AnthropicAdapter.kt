@@ -320,31 +320,71 @@ class AnthropicAdapter(
         request.temperature?.let { put("temperature", it) }
         put("messages", buildJsonArray {
             request.messages.filter { it.role != "system" }.forEach { msg ->
-                add(buildJsonObject {
-                    put("role", if (msg.role == "tool") "user" else msg.role)
-                    if (msg.attachments.isEmpty()) {
-                        put("content", msg.content)
-                    } else {
-                        put("content", buildJsonArray {
-                            msg.attachments.forEach { att ->
+                when {
+                    msg.role == "tool" -> {
+                        add(buildJsonObject {
+                            put("role", "user")
+                            put("content", buildJsonArray {
                                 add(buildJsonObject {
-                                    put("type", "image")
-                                    put("source", buildJsonObject {
-                                        put("type", "base64")
-                                        put("media_type", att.mimeType)
-                                        put("data", att.base64Data)
-                                    })
+                                    put("type", "tool_result")
+                                    put("tool_use_id", msg.toolCallId ?: "")
+                                    put("content", msg.content)
                                 })
-                            }
-                            if (msg.content.isNotBlank()) {
-                                add(buildJsonObject {
-                                    put("type", "text")
-                                    put("text", msg.content)
+                            })
+                        })
+                    }
+                    msg.role == "assistant" && msg.toolCalls.isNotEmpty() -> {
+                        add(buildJsonObject {
+                            put("role", "assistant")
+                            put("content", buildJsonArray {
+                                if (msg.content.isNotBlank()) {
+                                    add(buildJsonObject {
+                                        put("type", "text")
+                                        put("text", msg.content)
+                                    })
+                                }
+                                msg.toolCalls.forEach { tc ->
+                                    val inputObj = runCatching {
+                                        json.decodeFromString(JsonObject.serializer(), tc.argumentsJson.ifBlank { "{}" })
+                                    }.getOrElse { buildJsonObject {} }
+                                    add(buildJsonObject {
+                                        put("type", "tool_use")
+                                        put("id", tc.id)
+                                        put("name", tc.name)
+                                        put("input", inputObj)
+                                    })
+                                }
+                            })
+                        })
+                    }
+                    else -> {
+                        add(buildJsonObject {
+                            put("role", msg.role)
+                            if (msg.attachments.isEmpty()) {
+                                put("content", msg.content)
+                            } else {
+                                put("content", buildJsonArray {
+                                    msg.attachments.forEach { att ->
+                                        add(buildJsonObject {
+                                            put("type", "image")
+                                            put("source", buildJsonObject {
+                                                put("type", "base64")
+                                                put("media_type", att.mimeType)
+                                                put("data", att.base64Data)
+                                            })
+                                        })
+                                    }
+                                    if (msg.content.isNotBlank()) {
+                                        add(buildJsonObject {
+                                            put("type", "text")
+                                            put("text", msg.content)
+                                        })
+                                    }
                                 })
                             }
                         })
                     }
-                })
+                }
             }
         })
         if (request.tools.isNotEmpty() && provider.supportsToolCalling) {

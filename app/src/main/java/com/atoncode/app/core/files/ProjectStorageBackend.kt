@@ -255,3 +255,69 @@ class LocalDirectoryFileStore(private val rootDir: File) : ProjectStorageOperati
         target.length()
     }
 }
+
+/**
+ * Storage Access Framework implementation of ProjectStorageOperations delegating strictly to
+ * ProjectFileManager and PathSanitizer so all AI agent tools share identical SAF security & behavior.
+ */
+class SafProjectStorageBackend(
+    private val fileManager: ProjectFileManager,
+    private val treeUri: android.net.Uri
+) : ProjectStorageOperations {
+
+    override suspend fun listFiles(relativePath: String, sortBy: FileSortOrder): Result<List<FileNode>> =
+        fileManager.listFiles(treeUri, relativePath, sortBy)
+
+    override suspend fun readFile(relativePath: String, maxBytes: Int): Result<FileReadResult> =
+        fileManager.readFile(treeUri, relativePath, maxBytes)
+
+    override suspend fun writeFile(relativePath: String, content: String): Result<Unit> =
+        fileManager.writeFile(treeUri, relativePath, content)
+
+    override suspend fun createFile(relativePath: String, initialContent: String): Result<FileNode> = runCatching {
+        val segments = PathSanitizer.sanitizeRelativePath(relativePath)
+            ?: throw SecurityException("Unsafe or invalid path: $relativePath")
+        require(segments.isNotEmpty()) { "File path cannot be empty." }
+        val fileName = segments.last()
+        val relDir = segments.dropLast(1).joinToString("/")
+        val created = fileManager.createFile(treeUri, relDir, fileName).getOrThrow()
+        if (initialContent.isNotEmpty()) {
+            fileManager.writeFileText(android.net.Uri.parse(created.uriString), initialContent).getOrThrow()
+            fileManager.getFileInfo(treeUri, segments.joinToString("/")).getOrElse { created }
+        } else {
+            created
+        }
+    }
+
+    override suspend fun createDirectory(relativePath: String): Result<FileNode> = runCatching {
+        val segments = PathSanitizer.sanitizeRelativePath(relativePath)
+            ?: throw SecurityException("Unsafe or invalid path: $relativePath")
+        require(segments.isNotEmpty()) { "Directory path cannot be empty." }
+        val folderName = segments.last()
+        val relDir = segments.dropLast(1).joinToString("/")
+        fileManager.createDirectory(treeUri, relDir, folderName).getOrThrow()
+    }
+
+    override suspend fun deleteFile(relativePath: String): Result<Unit> =
+        fileManager.deleteFile(treeUri, relativePath)
+
+    override suspend fun renameFile(relativePath: String, newName: String): Result<FileNode> = runCatching {
+        val segments = PathSanitizer.sanitizeRelativePath(relativePath)
+            ?: throw SecurityException("Unsafe or invalid path: $relativePath")
+        require(segments.isNotEmpty()) { "Cannot rename project root." }
+        fileManager.renameFile(treeUri, relativePath, newName).getOrThrow()
+        val parentRel = segments.dropLast(1).joinToString("/")
+        val destRel = if (parentRel.isEmpty()) newName else "$parentRel/$newName"
+        fileManager.getFileInfo(treeUri, destRel).getOrThrow()
+    }
+
+    override suspend fun searchFiles(query: String, maxResults: Int): Result<List<FileNode>> =
+        fileManager.searchFiles(treeUri, query, maxResults)
+
+    override suspend fun getFileInfo(relativePath: String): Result<FileNode> =
+        fileManager.getFileInfo(treeUri, relativePath)
+
+    override suspend fun getFileSize(relativePath: String): Result<Long> =
+        fileManager.getFileSize(treeUri, relativePath)
+}
+

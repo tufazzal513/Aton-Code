@@ -5,13 +5,17 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.atoncode.app.core.agent.AgentState
+import com.atoncode.app.core.agent.UndoResult
 import com.atoncode.app.core.ai.ChatImageAttachment
 import com.atoncode.app.core.ai.ChatImageAttachmentHelper
 import com.atoncode.app.core.ai.ImageSupportAssessment
 import com.atoncode.app.core.ai.ProviderAdapterRegistry
 import com.atoncode.app.core.ai.TokenUsage
+import com.atoncode.app.core.database.AgentTaskEntity
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.CustomCommandEntity
+import com.atoncode.app.core.database.FileChangeEntity
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.ModelEntity
 import com.atoncode.app.core.database.ProviderEntity
@@ -22,6 +26,8 @@ import com.atoncode.app.data.repository.AtonRepository
 import com.atoncode.app.data.repository.SessionStreamUpdate
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
+import com.atoncode.app.domain.model.PermissionDecision
+import com.atoncode.app.domain.model.PermissionMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +42,10 @@ data class SessionDetailUiState(
     val session: SessionEntity? = null,
     val messages: List<MessageEntity> = emptyList(),
     val toolExecutions: List<ToolExecutionEntity> = emptyList(),
+    val agentTasks: List<AgentTaskEntity> = emptyList(),
+    val fileChanges: List<FileChangeEntity> = emptyList(),
+    val agentState: AgentState = AgentState(),
+    val permissionMode: PermissionMode = PermissionMode.ASK_EVERY_TIME,
     val providers: List<ProviderEntity> = emptyList(),
     val apiKeys: List<ApiKeyMetadataEntity> = emptyList(),
     val models: List<ModelEntity> = emptyList(),
@@ -84,9 +94,11 @@ class SessionDetailViewModel(
     private val sessionBundle = combine(
         repository.observeSession(sessionId),
         repository.observeMessages(sessionId),
-        repository.observeToolExecutions(sessionId)
-    ) { session, messages, tools ->
-        Triple(session, messages, tools)
+        repository.observeToolExecutions(sessionId),
+        repository.observeAgentTasks(sessionId),
+        repository.observeFileChanges(sessionId)
+    ) { session, messages, tools, tasks, changes ->
+        SessionBundle(session, messages, tools, tasks, changes)
     }
 
     private val configBundle = combine(
@@ -96,15 +108,34 @@ class SessionDetailViewModel(
         repository.customCommands,
         preferencesRepository.preferencesFlow
     ) { providers, keys, models, commands, prefs ->
-        ConfigBundle(providers, keys, models, commands.filter { it.isEnabled }, prefs.contextStrategy, prefs.contextCompactionLimit)
+        ConfigBundle(
+            providers = providers,
+            keys = keys,
+            models = models,
+            commands = commands.filter { it.isEnabled },
+            contextStrategy = prefs.contextStrategy,
+            contextLimit = prefs.contextCompactionLimit,
+            permissionMode = prefs.permissionMode
+        )
+    }
+
+    private val agentRuntimeBundle = combine(
+        repository.agentRunManager.agentStates,
+        repository.agentRunManager.streamingPreviewBySession
+    ) { states, previews ->
+        (states[sessionId] ?: AgentState()) to previews[sessionId]
     }
 
     val uiState: StateFlow<SessionDetailUiState> = combine(
         sessionBundle,
         configBundle,
-        runtimeState
-    ) { sessTriple, cfg, stream ->
-        val session = sessTriple.first
+        runtimeState,
+        agentRuntimeBundle
+    ) { sess, cfg, stream, agentPair ->
+        val session = sess.session
+        val agentState = agentPair.first
+        val agentStreamPreview = agentPair.second
+
         val activeProvider = cfg.providers.firstOrNull { it.id == session?.providerId }
         val resolvedModelId = session?.modelId?.ifBlank {
             activeProvider?.customModelId?.ifBlank { activeProvider.defaultModelId }.orEmpty()
@@ -120,20 +151,28 @@ class SessionDetailViewModel(
             adapterCapabilities = adapterCaps
         )
 
+        val effectiveStreaming = stream.isStreaming || agentState.isRunning
+        val effectiveStreamingMsgId = stream.streamingMessageId ?: agentStreamPreview?.first
+        val effectiveStreamingText = if (stream.isStreaming) stream.streamingText else agentStreamPreview?.second.orEmpty()
+
         SessionDetailUiState(
             session = session,
-            messages = sessTriple.second,
-            toolExecutions = sessTriple.third,
+            messages = sess.messages,
+            toolExecutions = sess.toolExecutions,
+            agentTasks = sess.agentTasks,
+            fileChanges = sess.fileChanges,
+            agentState = agentState,
+            permissionMode = cfg.permissionMode,
             providers = cfg.providers,
             apiKeys = cfg.keys,
             models = cfg.models,
             commands = cfg.commands,
-            isStreaming = stream.isStreaming,
-            streamingMessageId = stream.streamingMessageId,
-            streamingText = stream.streamingText,
+            isStreaming = effectiveStreaming,
+            streamingMessageId = effectiveStreamingMsgId,
+            streamingText = effectiveStreamingText,
             streamingReasoning = stream.streamingReasoning,
             fallbackNotice = stream.fallbackNotice,
-            liveUsage = stream.liveUsage,
+            liveUsage = agentState.lastUsage ?: stream.liveUsage,
             pendingAttachments = stream.pendingAttachments,
             attachmentWarning = stream.attachmentWarning,
             imageSupport = imageSupport,
@@ -150,21 +189,30 @@ class SessionDetailViewModel(
         initialValue = SessionDetailUiState()
     )
 
+    private data class SessionBundle(
+        val session: SessionEntity?,
+        val messages: List<MessageEntity>,
+        val toolExecutions: List<ToolExecutionEntity>,
+        val agentTasks: List<AgentTaskEntity>,
+        val fileChanges: List<FileChangeEntity>
+    )
+
     private data class ConfigBundle(
         val providers: List<ProviderEntity>,
         val keys: List<ApiKeyMetadataEntity>,
         val models: List<ModelEntity>,
         val commands: List<CustomCommandEntity>,
         val contextStrategy: ContextStrategy,
-        val contextLimit: Int
+        val contextLimit: Int,
+        val permissionMode: PermissionMode
     )
 
     fun sendPrompt(promptText: String) {
         val trimmed = promptText.trim()
         val attachments = runtimeState.value.pendingAttachments
-        if ((trimmed.isEmpty() && attachments.isEmpty()) || runtimeState.value.isStreaming) return
+        val currentlyBusy = runtimeState.value.isStreaming || repository.agentRunManager.stateForSession(sessionId).isRunning
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || currentlyBusy) return
 
-        // Block attaching/sending images on text-only models upfront with clear explanation
         val currentImageSupport = uiState.value.imageSupport
         if (attachments.isNotEmpty() && !currentImageSupport.isSupported) {
             runtimeState.value = runtimeState.value.copy(attachmentWarning = currentImageSupport.reason)
@@ -173,20 +221,85 @@ class SessionDetailViewModel(
 
         val effectivePrompt = trimmed.ifBlank { "Analyze the attached image." }
         runtimeState.value = runtimeState.value.copy(pendingAttachments = emptyList(), attachmentWarning = null)
-        launchStream { prefs ->
-            repository.streamSessionReply(
+
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            repository.agentRunManager.startAgentPrompt(
                 sessionId = sessionId,
-                content = effectivePrompt,
+                prompt = effectivePrompt,
                 attachments = attachments,
-                autoFallbackEnabled = prefs.autoFallback,
-                maxHistoryMessages = prefs.contextLimit,
+                permissionMode = prefs.permissionMode,
+                maxIterations = prefs.maxAgentIterations,
+                autoFallbackEnabled = prefs.autoKeyFallback,
+                maxHistoryMessages = prefs.contextCompactionLimit,
                 contextStrategy = prefs.contextStrategy
             )
         }
     }
 
+    fun approvePlanAndExecute(planTask: AgentTaskEntity) {
+        if (uiState.value.isStreaming) return
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            repository.agentRunManager.approvePlanAndExecuteBuild(
+                sessionId = sessionId,
+                planTask = planTask,
+                permissionMode = prefs.permissionMode,
+                maxIterations = prefs.maxAgentIterations,
+                autoFallbackEnabled = prefs.autoKeyFallback,
+                maxHistoryMessages = prefs.contextCompactionLimit,
+                contextStrategy = prefs.contextStrategy
+            )
+        }
+    }
+
+    fun resolveApproval(approvalId: String, decision: PermissionDecision) {
+        repository.agentRunManager.resolveApproval(approvalId, decision)
+    }
+
+    fun undoLastFileChange() {
+        if (uiState.value.isStreaming) return
+        viewModelScope.launch {
+            when (val res = repository.agentRunManager.undoLastChange(sessionId)) {
+                is UndoResult.Success -> postFeedback(res.message)
+                is UndoResult.Conflict -> postFeedback("Undo conflict: ${res.reason}")
+                is UndoResult.Failure -> postFeedback("Undo failed: ${res.reason}")
+            }
+        }
+    }
+
+    fun undoFileChange(changeId: String) {
+        if (uiState.value.isStreaming) return
+        viewModelScope.launch {
+            when (val res = repository.agentRunManager.undoSpecificChange(sessionId, changeId)) {
+                is UndoResult.Success -> postFeedback(res.message)
+                is UndoResult.Conflict -> postFeedback("Undo conflict: ${res.reason}")
+                is UndoResult.Failure -> postFeedback("Undo failed: ${res.reason}")
+            }
+        }
+    }
+
+    fun rollbackTask(taskId: String) {
+        if (uiState.value.isStreaming) return
+        viewModelScope.launch {
+            repository.agentRunManager.rollbackTask(sessionId, taskId).fold(
+                onSuccess = { report ->
+                    val summary = when {
+                        report.totalAttempted == 0 -> "No active file changes to roll back for this task."
+                        report.isFullyReverted -> "Rolled back all ${report.succeededCount} file change(s)."
+                        else -> "Rollback finished: ${report.succeededCount} reverted, ${report.conflictCount} conflicts, ${report.failedCount} failed."
+                    }
+                    postFeedback(summary)
+                },
+                onFailure = { err ->
+                    postFeedback(err.message ?: "Rollback failed.")
+                }
+            )
+        }
+    }
+
     fun regenerateLastResponse() {
-        if (runtimeState.value.isStreaming) return
+        if (uiState.value.isStreaming) return
         launchStream { prefs ->
             repository.regenerateLastResponse(
                 sessionId = sessionId,
@@ -198,7 +311,7 @@ class SessionDetailViewModel(
     }
 
     fun retryMessage(failedMessageId: String) {
-        if (runtimeState.value.isStreaming) return
+        if (uiState.value.isStreaming) return
         launchStream { prefs ->
             repository.retryFailedMessage(
                 sessionId = sessionId,
@@ -211,7 +324,7 @@ class SessionDetailViewModel(
     }
 
     fun deleteMessage(messageId: String) {
-        if (runtimeState.value.isStreaming) return
+        if (uiState.value.isStreaming) return
         viewModelScope.launch {
             repository.deleteMessage(sessionId, messageId)
             runtimeState.value = runtimeState.value.copy(snackbarEvent = "Message deleted")
@@ -299,6 +412,7 @@ class SessionDetailViewModel(
     fun stopStreaming() {
         activeStreamJob?.cancel()
         activeStreamJob = null
+        repository.agentRunManager.stopAgent(sessionId)
         runtimeState.value = runtimeState.value.copy(
             isStreaming = false,
             streamingMessageId = null,
@@ -366,6 +480,13 @@ class SessionDetailViewModel(
         }
     }
 
+    fun setPermissionMode(mode: PermissionMode) {
+        viewModelScope.launch {
+            preferencesRepository.setPermissionMode(mode)
+            postFeedback("Permission mode: ${mode.label}")
+        }
+    }
+
     fun setProviderAndModel(providerId: String, modelId: String, preferredApiKeyId: String? = null) {
         viewModelScope.launch {
             repository.updateSessionProviderModel(sessionId, providerId, modelId, preferredApiKeyId)
@@ -389,7 +510,7 @@ class SessionDetailViewModel(
     }
 
     fun summarizeOlderContext() {
-        if (runtimeState.value.isSummarizing || runtimeState.value.isStreaming) return
+        if (runtimeState.value.isSummarizing || uiState.value.isStreaming) return
         viewModelScope.launch {
             runtimeState.value = runtimeState.value.copy(isSummarizing = true)
             repository.summarizeOlderContext(sessionId).fold(

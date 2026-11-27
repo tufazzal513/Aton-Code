@@ -24,12 +24,13 @@ import kotlinx.coroutines.launch
         ProviderConnectionEntity::class,
         ToolExecutionEntity::class,
         FileChangeEntity::class,
+        AgentTaskEntity::class,
         PermissionRuleEntity::class,
         McpServerEntity::class,
         CustomCommandEntity::class,
         SkillEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AtonDatabase : RoomDatabase() {
@@ -42,6 +43,7 @@ abstract class AtonDatabase : RoomDatabase() {
     abstract fun providerConnectionDao(): ProviderConnectionDao
     abstract fun toolExecutionDao(): ToolExecutionDao
     abstract fun fileChangeDao(): FileChangeDao
+    abstract fun agentTaskDao(): AgentTaskDao
     abstract fun permissionRuleDao(): PermissionRuleDao
     abstract fun mcpServerDao(): McpServerDao
     abstract fun customCommandDao(): CustomCommandDao
@@ -144,6 +146,44 @@ abstract class AtonDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS agent_tasks (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        sessionId TEXT NOT NULL,
+                        projectId TEXT,
+                        taskDescription TEXT NOT NULL,
+                        mode TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        planText TEXT,
+                        errorSummary TEXT,
+                        iterationsUsed INTEGER NOT NULL,
+                        toolCallsCount INTEGER NOT NULL,
+                        startedAt INTEGER NOT NULL,
+                        completedAt INTEGER
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE tool_executions ADD COLUMN taskId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE tool_executions ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tool_executions ADD COLUMN targetPath TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE tool_executions ADD COLUMN errorMessage TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE tool_executions ADD COLUMN approvalDecision TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE tool_executions ADD COLUMN durationMs INTEGER DEFAULT NULL")
+
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN taskId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN newFilePath TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN previousHash TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN newHash TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN diffText TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN addedLines INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN removedLines INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE file_changes ADD COLUMN modifiedLines INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AtonDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
@@ -156,7 +196,7 @@ abstract class AtonDatabase : RoomDatabase() {
                 AtonDatabase::class.java,
                 "aton_code.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -204,14 +244,18 @@ abstract class AtonDatabase : RoomDatabase() {
             // Seed default conservative global permission rules
             val defaultRules = listOf(
                 PermissionRuleEntity("global_read", PermissionCategory.READ_FILES.name, "GLOBAL", PermissionDecision.ALWAYS_ALLOW.name),
+                PermissionRuleEntity("global_search", PermissionCategory.SEARCH_FILES.name, "GLOBAL", PermissionDecision.ALWAYS_ALLOW.name),
+                PermissionRuleEntity("global_create", PermissionCategory.CREATE_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
+                PermissionRuleEntity("global_edit", PermissionCategory.EDIT_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_write", PermissionCategory.WRITE_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
+                PermissionRuleEntity("global_rename", PermissionCategory.RENAME_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_delete", PermissionCategory.DELETE_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
-                PermissionRuleEntity("global_exec", PermissionCategory.EXECUTE_COMMANDS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
+                PermissionRuleEntity("global_exec", PermissionCategory.EXECUTE_COMMANDS.name, "GLOBAL", PermissionDecision.DENY.name),
                 PermissionRuleEntity("global_ext", PermissionCategory.EXTERNAL_FILES.name, "GLOBAL", PermissionDecision.DENY.name),
                 PermissionRuleEntity("global_net", PermissionCategory.NETWORK_REQUESTS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_mcp", PermissionCategory.MCP_TOOLS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name)
             )
-            defaultRules.forEach { db.permissionRuleDao().upsert(it) }
+            db.permissionRuleDao().insertAllIgnore(defaultRules)
         }
     }
 }

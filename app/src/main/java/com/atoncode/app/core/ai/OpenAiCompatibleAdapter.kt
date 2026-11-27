@@ -335,9 +335,13 @@ class OpenAiCompatibleAdapter(
                         if (validFrames == 0 && malformedFrames > 0) {
                             emit(ChatStreamEvent.Error(ProviderError(ProviderErrorType.MALFORMED_JSON, "Provider returned malformed streaming data.")))
                         } else {
-                            val calls = toolCallBuilders.values.map {
-                                ProviderToolCall(it.id, it.name, it.arguments.toString())
-                            }
+                            val calls = toolCallBuilders.entries.map { (idx, tc) ->
+                                ProviderToolCall(
+                                    id = tc.id.ifBlank { "call_$idx" },
+                                    name = tc.name,
+                                    argumentsJson = tc.arguments.toString().ifBlank { "{}" }
+                                )
+                            }.filter { it.name.isNotBlank() }
                             emit(
                                 ChatStreamEvent.Completed(
                                     fullText = textAccum.toString(),
@@ -376,7 +380,25 @@ class OpenAiCompatibleAdapter(
                 request.messages.forEach { msg ->
                     add(buildJsonObject {
                         put("role", msg.role)
-                        if (msg.attachments.isEmpty()) {
+                        if (msg.role == "assistant" && msg.toolCalls.isNotEmpty()) {
+                            if (msg.content.isNotBlank()) {
+                                put("content", msg.content)
+                            } else {
+                                put("content", kotlinx.serialization.json.JsonNull)
+                            }
+                            put("tool_calls", buildJsonArray {
+                                msg.toolCalls.forEach { tc ->
+                                    add(buildJsonObject {
+                                        put("id", tc.id)
+                                        put("type", "function")
+                                        put("function", buildJsonObject {
+                                            put("name", tc.name)
+                                            put("arguments", tc.argumentsJson)
+                                        })
+                                    })
+                                }
+                            })
+                        } else if (msg.attachments.isEmpty()) {
                             put("content", msg.content)
                         } else {
                             put("content", buildJsonArray {
@@ -428,27 +450,54 @@ class OpenAiCompatibleAdapter(
             request.maxTokens?.let { put("max_output_tokens", it) }
             put("input", buildJsonArray {
                 request.messages.forEach { msg ->
-                    add(buildJsonObject {
-                        put("role", if (msg.role == "tool") "user" else msg.role)
-                        if (msg.attachments.isEmpty()) {
-                            put("content", msg.content)
-                        } else {
-                            put("content", buildJsonArray {
-                                if (msg.content.isNotBlank()) {
-                                    add(buildJsonObject {
-                                        put("type", "input_text")
-                                        put("text", msg.content)
-                                    })
-                                }
-                                msg.attachments.forEach { att ->
-                                    add(buildJsonObject {
-                                        put("type", "input_image")
-                                        put("image_url", "data:${att.mimeType};base64,${att.base64Data}")
+                    when {
+                        msg.role == "tool" -> {
+                            add(buildJsonObject {
+                                put("type", "function_call_output")
+                                put("call_id", msg.toolCallId ?: "")
+                                put("output", msg.content)
+                            })
+                        }
+                        msg.role == "assistant" && msg.toolCalls.isNotEmpty() -> {
+                            if (msg.content.isNotBlank()) {
+                                add(buildJsonObject {
+                                    put("role", "assistant")
+                                    put("content", msg.content)
+                                })
+                            }
+                            msg.toolCalls.forEach { tc ->
+                                add(buildJsonObject {
+                                    put("type", "function_call")
+                                    put("call_id", tc.id)
+                                    put("name", tc.name)
+                                    put("arguments", tc.argumentsJson)
+                                })
+                            }
+                        }
+                        else -> {
+                            add(buildJsonObject {
+                                put("role", msg.role)
+                                if (msg.attachments.isEmpty()) {
+                                    put("content", msg.content)
+                                } else {
+                                    put("content", buildJsonArray {
+                                        if (msg.content.isNotBlank()) {
+                                            add(buildJsonObject {
+                                                put("type", "input_text")
+                                                put("text", msg.content)
+                                            })
+                                        }
+                                        msg.attachments.forEach { att ->
+                                            add(buildJsonObject {
+                                                put("type", "input_image")
+                                                put("image_url", "data:${att.mimeType};base64,${att.base64Data}")
+                                            })
+                                        }
                                     })
                                 }
                             })
                         }
-                    })
+                    }
                 }
             })
             if (request.tools.isNotEmpty()) {
@@ -599,12 +648,28 @@ class OpenAiCompatibleAdapter(
                     events.add(ChatStreamEvent.TextDelta(chunk))
                 }
             }
+            "response.output_item.added", "response.output_item.done" -> {
+                val idx = root["output_index"]?.jsonPrimitive?.intOrNull ?: 0
+                val item = root["item"] as? JsonObject
+                if (item?.get("type")?.jsonPrimitive?.contentOrNull == "function_call") {
+                    val builder = toolCalls.getOrPut(idx) { MutableToolCall() }
+                    item["call_id"]?.jsonPrimitive?.contentOrNull?.let { builder.id = it }
+                    if (builder.id.isBlank()) {
+                        item["id"]?.jsonPrimitive?.contentOrNull?.let { builder.id = it }
+                    }
+                    item["name"]?.jsonPrimitive?.contentOrNull?.let { builder.name = it }
+                    item["arguments"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && builder.arguments.isEmpty() }?.let {
+                        builder.arguments.append(it)
+                    }
+                    events.add(ChatStreamEvent.ToolCallDelta(idx, builder.id.ifBlank { null }, builder.name.ifBlank { null }, ""))
+                }
+            }
             "response.function_call_arguments.delta" -> {
                 val idx = root["output_index"]?.jsonPrimitive?.intOrNull ?: 0
                 val builder = toolCalls.getOrPut(idx) { MutableToolCall() }
                 val delta = root["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 builder.arguments.append(delta)
-                events.add(ChatStreamEvent.ToolCallDelta(idx, null, null, delta))
+                events.add(ChatStreamEvent.ToolCallDelta(idx, builder.id.ifBlank { null }, builder.name.ifBlank { null }, delta))
             }
             "response.completed" -> {
                 val respObj = root["response"] as? JsonObject

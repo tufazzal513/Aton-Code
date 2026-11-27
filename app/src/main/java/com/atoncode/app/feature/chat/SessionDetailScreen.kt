@@ -97,6 +97,8 @@ fun SessionDetailScreen(
     var showAgentSheet by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
+    var showTaskHistory by remember { mutableStateOf(false) }
+    var showPermissionModePicker by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -300,18 +302,45 @@ fun SessionDetailScreen(
             )
         }
     ) { innerPadding ->
-        Box(
+        val activeChangesCount = remember(uiState.fileChanges) {
+            uiState.fileChanges.count { !it.isUndone }
+        }
+        val latestPlanTask = remember(uiState.agentState.latestPlanTask, uiState.agentTasks) {
+            uiState.agentState.latestPlanTask ?: uiState.agentTasks.firstOrNull()
+                ?.takeIf { it.status == com.atoncode.app.core.database.AgentTaskStatus.PLAN_READY && currentMode == AgentMode.PLAN }
+        }
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (uiState.messages.isEmpty() && !uiState.isStreaming) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+            AgentExecutionPanel(
+                agentState = uiState.agentState,
+                permissionMode = uiState.permissionMode,
+                activeChangesCount = activeChangesCount,
+                tasksCount = uiState.agentTasks.size,
+                latestPlanTask = latestPlanTask,
+                onStopAgent = viewModel::stopStreaming,
+                onUndoLast = viewModel::undoLastFileChange,
+                onOpenTaskHistory = { showTaskHistory = true },
+                onOpenPermissionModePicker = { showPermissionModePicker = true },
+                onApprovePlanAndBuild = viewModel::approvePlanAndExecute,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (uiState.messages.isEmpty() && !uiState.isStreaming) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                     item {
                         Spacer(modifier = Modifier.height(8.dp))
                         AtonLogoMark(size = 56.dp)
@@ -441,7 +470,7 @@ fun SessionDetailScreen(
             }
 
             // Scroll-to-bottom button when scrolled away
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = !isNearBottom && uiState.messages.isNotEmpty(),
                 enter = fadeIn(),
                 exit = fadeOut(),
@@ -467,6 +496,32 @@ fun SessionDetailScreen(
                 }
             }
         }
+        }
+    }
+
+    uiState.agentState.pendingApproval?.let { req ->
+        ApprovalDiffDialog(
+            request = req,
+            onDecision = { decision -> viewModel.resolveApproval(req.approvalId, decision) }
+        )
+    }
+
+    if (showTaskHistory) {
+        AgentTaskHistoryDialog(
+            tasks = uiState.agentTasks,
+            fileChanges = uiState.fileChanges,
+            onUndoChange = viewModel::undoFileChange,
+            onRollbackTask = viewModel::rollbackTask,
+            onDismiss = { showTaskHistory = false }
+        )
+    }
+
+    if (showPermissionModePicker) {
+        PermissionModePickerDialog(
+            currentMode = uiState.permissionMode,
+            onSelectMode = viewModel::setPermissionMode,
+            onDismiss = { showPermissionModePicker = false }
+        )
     }
 
     if (showAgentSheet) {

@@ -122,10 +122,12 @@ fun ToolExecutionCard(
 
     val (statusColor, statusIcon) = when (status) {
         ToolExecutionStatus.COMPLETED -> atonColors.success to Icons.Rounded.CheckCircle
-        ToolExecutionStatus.FAILED -> MaterialTheme.colorScheme.error to Icons.Rounded.ErrorOutline
+        ToolExecutionStatus.FAILED, ToolExecutionStatus.DENIED -> MaterialTheme.colorScheme.error to Icons.Rounded.ErrorOutline
         ToolExecutionStatus.WAITING_APPROVAL -> atonColors.warning to Icons.Rounded.Security
         else -> MaterialTheme.colorScheme.primary to Icons.Rounded.HourglassTop
     }
+
+    val headerLabel = execution.summary.ifBlank { execution.toolName }
 
     Surface(
         modifier = modifier
@@ -145,14 +147,28 @@ fun ToolExecutionCard(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = execution.toolName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headerLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!execution.targetPath.isNullOrBlank() || execution.durationMs != null) {
+                        Text(
+                            text = buildString {
+                                append(execution.toolName)
+                                execution.targetPath?.let { append(" · $it") }
+                                execution.durationMs?.let { append(" · ${it}ms") }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 Icon(
                     imageVector = statusIcon,
                     contentDescription = status.label,
@@ -174,7 +190,7 @@ fun ToolExecutionCard(
                 )
             }
             AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.padding(top = 8.dp)) {
+                Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (execution.argumentsJson.isNotBlank()) {
                         Text(
                             text = "Arguments: ${execution.argumentsJson}",
@@ -182,8 +198,14 @@ fun ToolExecutionCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (!execution.errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = "Error: ${execution.errorMessage}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     if (execution.resultText.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
                         CodeBlock(code = execution.resultText, language = "output")
                     }
                 }

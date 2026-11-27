@@ -233,23 +233,63 @@ class GeminiAdapter(
         }
         put("contents", buildJsonArray {
             request.messages.filter { it.role != "system" }.forEach { msg ->
-                val role = if (msg.role == "assistant") "model" else "user"
-                add(buildJsonObject {
-                    put("role", role)
-                    put("parts", buildJsonArray {
-                        msg.attachments.forEach { att ->
-                            add(buildJsonObject {
-                                put("inlineData", buildJsonObject {
-                                    put("mimeType", att.mimeType)
-                                    put("data", att.base64Data)
+                when {
+                    msg.role == "tool" -> {
+                        add(buildJsonObject {
+                            put("role", "user")
+                            put("parts", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("functionResponse", buildJsonObject {
+                                        put("name", msg.toolName ?: msg.toolCallId ?: "tool")
+                                        put("response", buildJsonObject {
+                                            put("result", msg.content)
+                                        })
+                                    })
                                 })
                             })
-                        }
-                        if (msg.content.isNotBlank() || msg.attachments.isEmpty()) {
-                            add(buildJsonObject { put("text", msg.content) })
-                        }
-                    })
-                })
+                        })
+                    }
+                    msg.role == "assistant" && msg.toolCalls.isNotEmpty() -> {
+                        add(buildJsonObject {
+                            put("role", "model")
+                            put("parts", buildJsonArray {
+                                if (msg.content.isNotBlank()) {
+                                    add(buildJsonObject { put("text", msg.content) })
+                                }
+                                msg.toolCalls.forEach { tc ->
+                                    val argsObj = runCatching {
+                                        json.decodeFromString(JsonObject.serializer(), tc.argumentsJson.ifBlank { "{}" })
+                                    }.getOrElse { buildJsonObject {} }
+                                    add(buildJsonObject {
+                                        put("functionCall", buildJsonObject {
+                                            put("name", tc.name)
+                                            put("args", argsObj)
+                                        })
+                                    })
+                                }
+                            })
+                        })
+                    }
+                    else -> {
+                        val role = if (msg.role == "assistant") "model" else "user"
+                        add(buildJsonObject {
+                            put("role", role)
+                            put("parts", buildJsonArray {
+                                msg.attachments.forEach { att ->
+                                    add(buildJsonObject {
+                                        put("inlineData", buildJsonObject {
+                                            put("mimeType", att.mimeType)
+                                            put("data", att.base64Data)
+                                        })
+                                    })
+                                }
+                                if (msg.content.isNotBlank() || msg.attachments.isEmpty()) {
+                                    add(buildJsonObject { put("text", msg.content) })
+                                }
+                            })
+                        })
+                    }
+                }
             }
         })
         if (request.tools.isNotEmpty() && provider.supportsToolCalling) {

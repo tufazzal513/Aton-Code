@@ -1,0 +1,249 @@
+package com.atoncode.app.core.agent
+
+import com.atoncode.app.core.database.PermissionRuleEntity
+import com.atoncode.app.core.files.PathSanitizer
+import com.atoncode.app.domain.model.AgentMode
+import com.atoncode.app.domain.model.PermissionCategory
+import com.atoncode.app.domain.model.PermissionDecision
+import com.atoncode.app.domain.model.PermissionMode
+
+enum class PermissionCheckOutcome {
+    ALLOW,
+    REQUIRE_APPROVAL,
+    DENY
+}
+
+data class PermissionEvaluation(
+    val outcome: PermissionCheckOutcome,
+    val category: PermissionCategory,
+    val reason: String,
+    val isSensitivePath: Boolean = false,
+    val isBulkOperation: Boolean = false
+)
+
+/**
+ * Enforces agent execution permissions strictly at the executor layer.
+ * Respects AgentMode (PLAN blocks all mutations), PermissionMode, per-project & global rules,
+ * sensitive file path protection, bulk-change confirmation, and Phase 5 shell-execution lock.
+ */
+class AgentPermissionManager(
+    private val rulesProvider: suspend () -> List<PermissionRuleEntity>,
+    private val ruleSaver: suspend (PermissionRuleEntity) -> Unit
+) {
+    companion object {
+        private val SENSITIVE_EXACT_NAMES = setOf(
+            ".env",
+            ".env.local",
+            ".env.production",
+            ".env.development",
+            "local.properties",
+            "google-services.json",
+            "secrets.properties",
+            "service-account.json",
+            "id_rsa",
+            "id_ed25519"
+        )
+
+        private val SENSITIVE_EXTENSIONS = setOf(
+            "keystore", "jks", "p12", "pfx", "pem", "key", "secret"
+        )
+
+        fun isSensitiveProjectPath(relativePath: String): Boolean {
+            val segments = PathSanitizer.sanitizeRelativePath(relativePath) ?: return true
+            if (segments.isEmpty()) return false
+            if (segments.any { it.equals(".git", ignoreCase = true) }) return true
+            val fileName = segments.last().lowercase()
+            if (fileName in SENSITIVE_EXACT_NAMES || fileName.startsWith(".env.")) return true
+            val ext = fileName.substringAfterLast('.', "")
+            if (ext in SENSITIVE_EXTENSIONS) return true
+            if (fileName.contains("keystore") || fileName.contains("credential")) return true
+            return false
+        }
+    }
+
+    suspend fun evaluate(
+        tool: AgentTool,
+        targetPaths: List<String>,
+        agentMode: AgentMode,
+        permissionMode: PermissionMode,
+        projectId: String?,
+        sessionApprovedCategories: Set<PermissionCategory> = emptySet(),
+        mutatedFilesInTaskCount: Int = 0
+    ): PermissionEvaluation {
+        val kind = tool.operationKind
+        val category = kind.defaultCategory
+
+        // 1. Terminal command execution is disabled in Phase 5 regardless of rules.
+        if (kind == ToolOperationKind.COMMAND || category == PermissionCategory.EXECUTE_COMMANDS) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "Command execution is disabled until Phase 6."
+            )
+        }
+
+        // 2. Plan Mode strictly forbids all file modifications, creations, renames, or deletions.
+        if (agentMode == AgentMode.PLAN && kind.isMutating) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "Plan Mode is read-only and cannot modify project files (${tool.name})."
+            )
+        }
+
+        // 3. Validate all paths confine cleanly inside the project root.
+        if (targetPaths.any { PathSanitizer.sanitizeRelativePath(it) == null }) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = PermissionCategory.EXTERNAL_FILES,
+                reason = "Blocked unsafe path outside active project root."
+            )
+        }
+
+        val isSensitive = targetPaths.any { isSensitiveProjectPath(it) }
+        val isBulk = kind.isMutating && (targetPaths.size > 1 || mutatedFilesInTaskCount >= 3)
+
+        // 4. Read-Only Permission Mode strictly forbids all mutations.
+        if (permissionMode == PermissionMode.ALLOW_READ_ONLY && kind.isMutating) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "Permission mode is set to Read Only; ${category.label} is blocked."
+            )
+        }
+
+        // 5. Consult explicit project-scoped rules first, then global rules (DENY always takes effect).
+        val rules = rulesProvider()
+        val effectiveRule = findEffectiveRule(rules, category, projectId)
+            ?: if (category in setOf(PermissionCategory.CREATE_FILES, PermissionCategory.EDIT_FILES, PermissionCategory.RENAME_FILES)) {
+                findEffectiveRule(rules, PermissionCategory.WRITE_FILES, projectId)
+            } else {
+                null
+            }
+
+        if (effectiveRule?.decision == PermissionDecision.DENY.name) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "${category.label} is explicitly denied by your permission rules.",
+                isSensitivePath = isSensitive,
+                isBulkOperation = isBulk
+            )
+        }
+
+        // 6. Sensitive paths & deletions ALWAYS require explicit confirmation unless explicitly denied above.
+        if (isSensitive && kind.isMutating) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                category = category,
+                reason = "Modifying protected/sensitive file requires explicit confirmation.",
+                isSensitivePath = true,
+                isBulkOperation = isBulk
+            )
+        }
+
+        if (kind == ToolOperationKind.DELETE) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                category = PermissionCategory.DELETE_FILES,
+                reason = "Delete operations always require explicit confirmation.",
+                isSensitivePath = isSensitive,
+                isBulkOperation = isBulk
+            )
+        }
+
+        // 7. Sensitive files read protection (credentials/keystores/env files require approval even on read)
+        if (isSensitive && !kind.isMutating) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                category = PermissionCategory.READ_FILES,
+                reason = "Reading sensitive credential/config file requires explicit confirmation.",
+                isSensitivePath = true
+            )
+        }
+
+        // 8. Bulk mutations require confirmation unless Full Project Access is explicitly selected
+        if (isBulk && permissionMode != PermissionMode.FULL_PROJECT_ACCESS) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                category = category,
+                reason = "Bulk modification across multiple project files requires approval.",
+                isBulkOperation = true
+            )
+        }
+
+        // 9. Session-scoped "Always allow" grants from current task
+        if (category in sessionApprovedCategories && permissionMode != PermissionMode.ASK_EVERY_TIME) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.ALLOW,
+                category = category,
+                reason = "Allowed for this session."
+            )
+        }
+
+        // 10. Mode-specific default decision + rule overrides
+        return when (permissionMode) {
+            PermissionMode.ALLOW_READ_ONLY -> {
+                if (effectiveRule?.decision == PermissionDecision.ALLOW_ONCE.name && !kind.isMutating) {
+                    PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "Read allowed in Read-Only mode.")
+                } else if (!kind.isMutating) {
+                    PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "Read/search allowed in Read-Only mode.")
+                } else {
+                    PermissionEvaluation(PermissionCheckOutcome.DENY, category, "Read-Only mode blocks modifications.")
+                }
+            }
+            PermissionMode.ASK_EVERY_TIME -> {
+                if (!kind.isMutating && effectiveRule?.decision == PermissionDecision.ALWAYS_ALLOW.name) {
+                    PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "Read/search rule is set to Always Allow.")
+                } else {
+                    PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                        category = category,
+                        reason = "Ask Every Time requires confirmation for ${category.label}."
+                    )
+                }
+            }
+            PermissionMode.ALLOW_FILE_EDITING -> {
+                PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.ALLOW,
+                    category = category,
+                    reason = "${category.label} allowed under Allow File Editing mode."
+                )
+            }
+            PermissionMode.FULL_PROJECT_ACCESS -> {
+                PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.ALLOW,
+                    category = category,
+                    reason = "${category.label} allowed under Full Project Access."
+                )
+            }
+        }
+    }
+
+    suspend fun persistRuleDecision(
+        category: PermissionCategory,
+        scope: String,
+        decision: PermissionDecision
+    ) {
+        val ruleId = "${scope.lowercase()}_${category.name.lowercase()}"
+        ruleSaver(
+            PermissionRuleEntity(
+                id = ruleId,
+                category = category.name,
+                scope = scope,
+                decision = decision.name
+            )
+        )
+    }
+
+    private fun findEffectiveRule(
+        rules: List<PermissionRuleEntity>,
+        category: PermissionCategory,
+        projectId: String?
+    ): PermissionRuleEntity? {
+        if (!projectId.isNullOrBlank()) {
+            rules.firstOrNull { it.scope == projectId && it.category == category.name }?.let { return it }
+        }
+        return rules.firstOrNull { it.scope == "GLOBAL" && it.category == category.name }
+    }
+}

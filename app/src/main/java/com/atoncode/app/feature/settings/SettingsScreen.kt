@@ -334,8 +334,8 @@ fun SettingsScreen(
             item {
                 SettingsCard(title = "Permissions") {
                     SettingsItemRow(
-                        title = "Global & Project Permission Rules",
-                        subtitle = "${uiState.permissionRules.size} rule(s) active",
+                        title = "Agent Permission Mode & Rules",
+                        subtitle = "${prefs.permissionMode.label} · ${uiState.permissionRules.size} rule(s)",
                         icon = Icons.Rounded.Security,
                         showDivider = false,
                         onClick = { activeDialog = ActiveSettingsDialog.PERMISSIONS }
@@ -506,7 +506,9 @@ fun SettingsScreen(
             onDismiss = { activeDialog = null }
         )
         ActiveSettingsDialog.PERMISSIONS -> PermissionsManagerDialog(
+            currentPermissionMode = prefs.permissionMode,
             rules = uiState.permissionRules,
+            onUpdatePermissionMode = viewModel::setPermissionMode,
             onUpdateRule = viewModel::updatePermissionRule,
             onDismiss = { activeDialog = null }
         )

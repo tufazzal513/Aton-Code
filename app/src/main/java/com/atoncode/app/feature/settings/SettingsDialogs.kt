@@ -45,6 +45,7 @@ import com.atoncode.app.data.preferences.UserPreferences
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.PermissionCategory
 import com.atoncode.app.domain.model.PermissionDecision
+import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
 import kotlin.math.roundToInt
 
@@ -167,18 +168,44 @@ fun DefaultModelDialog(
 
 @Composable
 fun PermissionsManagerDialog(
+    currentPermissionMode: PermissionMode,
     rules: List<PermissionRuleEntity>,
+    onUpdatePermissionMode: (PermissionMode) -> Unit,
     onUpdateRule: (PermissionCategory, String, PermissionDecision) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Global Permission Rules") },
+        title = { Text("Agent Permissions & Rules") },
         text = {
             LazyColumn(
-                modifier = Modifier.height(320.dp),
+                modifier = Modifier.height(360.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, LocalAtonColors.current.subtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Default Permission Mode", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                currentPermissionMode.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            PermissionMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = currentPermissionMode == mode,
+                                    onClick = { onUpdatePermissionMode(mode) },
+                                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                }
                 items(PermissionCategory.entries) { cat ->
                     val existing = rules.firstOrNull { it.scope == "GLOBAL" && it.category == cat.name }
                     val currentDecision = runCatching {

@@ -56,12 +56,25 @@ enum class ToolExecutionStatus(val label: String) {
     RUNNING_COMMAND("Running command"),
     WAITING_APPROVAL("Waiting for approval"),
     COMPLETED("Completed"),
-    FAILED("Failed")
+    FAILED("Failed"),
+    DENIED("Denied"),
+    CANCELLED("Cancelled")
+}
+
+enum class PermissionMode(val label: String, val description: String) {
+    ASK_EVERY_TIME("Ask Every Time", "Prompt before file creation, edits, renames, deletions, or bulk actions."),
+    ALLOW_READ_ONLY("Allow Read Only", "Permit reading and searching project files; block all modifications."),
+    ALLOW_FILE_EDITING("Allow File Editing", "Allow reading, creating, editing, and renaming inside project; ask before deletes, sensitive paths, or bulk edits."),
+    FULL_PROJECT_ACCESS("Full Project Access", "Auto-allow standard project operations; still ask before deletes or sensitive/protected files.")
 }
 
 enum class PermissionCategory(val label: String, val description: String) {
     READ_FILES("Read project files", "Allow reading files inside the active project folder"),
+    SEARCH_FILES("Search project files", "Allow searching filenames, code references, and project structure"),
+    CREATE_FILES("Create project files", "Allow creating new files and directories inside the project"),
+    EDIT_FILES("Edit project files", "Allow modifying existing files inside the project"),
     WRITE_FILES("Write project files", "Allow creating or modifying files inside the project"),
+    RENAME_FILES("Rename project files", "Allow renaming files or directories inside the project"),
     DELETE_FILES("Delete files", "Allow deleting files or directories inside the project"),
     EXECUTE_COMMANDS("Execute commands", "Allow executing supported shell/runtime commands"),
     EXTERNAL_FILES("Access external files", "Allow accessing files outside the active project folder"),

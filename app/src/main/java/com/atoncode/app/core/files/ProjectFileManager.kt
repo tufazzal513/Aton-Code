@@ -239,8 +239,8 @@ class ProjectFileManager(private val context: Context) {
                 }
                 val root = DocumentFile.fromTreeUri(context, treeUri)
                     ?: error("Cannot access project root")
-                val dir = resolveDirectory(root, relativeDir)
-                    ?: error("Target directory not found")
+                val dir = ensureDirectoryPath(root, relativeDir)
+                    ?: error("Target directory could not be resolved or created: $relativeDir")
                 if (dir.findFile(fileName) != null) {
                     error("A file named '$fileName' already exists.")
                 }
@@ -269,8 +269,8 @@ class ProjectFileManager(private val context: Context) {
                 }
                 val root = DocumentFile.fromTreeUri(context, treeUri)
                     ?: error("Cannot access project root")
-                val dir = resolveDirectory(root, relativeDir)
-                    ?: error("Target directory not found")
+                val dir = ensureDirectoryPath(root, relativeDir)
+                    ?: error("Target directory could not be resolved or created: $relativeDir")
                 if (dir.findFile(folderName) != null) {
                     error("A folder named '$folderName' already exists.")
                 }
@@ -391,6 +391,21 @@ class ProjectFileManager(private val context: Context) {
         var current: DocumentFile? = root
         for (segment in segments) {
             current = current?.findFile(segment)?.takeIf { it.isDirectory }
+            if (current == null) return null
+        }
+        return current
+    }
+
+    private fun ensureDirectoryPath(root: DocumentFile, relativePath: String): DocumentFile? {
+        val segments = sanitizeRelativePath(relativePath) ?: return null
+        var current: DocumentFile? = root
+        for (segment in segments) {
+            val existing = current?.findFile(segment)
+            current = when {
+                existing == null -> current?.createDirectory(segment)
+                existing.isDirectory -> existing
+                else -> return null
+            }
             if (current == null) return null
         }
         return current

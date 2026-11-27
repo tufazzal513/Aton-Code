@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
+import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
 import com.atoncode.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -31,7 +32,8 @@ data class UserPreferences(
     val defaultProviderId: String = "anthropic",
     val defaultModelId: String = "",
     val contextCompactionLimit: Int = 24,
-    val contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW
+    val contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+    val permissionMode: PermissionMode = PermissionMode.ASK_EVERY_TIME
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -51,6 +53,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DEFAULT_MODEL_ID = stringPreferencesKey("default_model_id")
         val CONTEXT_LIMIT = intPreferencesKey("context_compaction_limit")
         val CONTEXT_STRATEGY = stringPreferencesKey("context_strategy")
+        val PERMISSION_MODE = stringPreferencesKey("permission_mode")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.atonDataStore.data.map { prefs ->
@@ -68,7 +71,8 @@ class UserPreferencesRepository(private val context: Context) {
             defaultProviderId = prefs[Keys.DEFAULT_PROVIDER_ID] ?: "anthropic",
             defaultModelId = prefs[Keys.DEFAULT_MODEL_ID] ?: "",
             contextCompactionLimit = prefs[Keys.CONTEXT_LIMIT] ?: 24,
-            contextStrategy = prefs[Keys.CONTEXT_STRATEGY]?.let { runCatching { ContextStrategy.valueOf(it) }.getOrNull() } ?: ContextStrategy.SLIDING_WINDOW
+            contextStrategy = prefs[Keys.CONTEXT_STRATEGY]?.let { runCatching { ContextStrategy.valueOf(it) }.getOrNull() } ?: ContextStrategy.SLIDING_WINDOW,
+            permissionMode = prefs[Keys.PERMISSION_MODE]?.let { runCatching { PermissionMode.valueOf(it) }.getOrNull() } ?: PermissionMode.ASK_EVERY_TIME
         )
     }
 
@@ -121,5 +125,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setContextStrategy(strategy: ContextStrategy) {
         context.atonDataStore.edit { it[Keys.CONTEXT_STRATEGY] = strategy.name }
+    }
+
+    suspend fun setPermissionMode(mode: PermissionMode) {
+        context.atonDataStore.edit { it[Keys.PERMISSION_MODE] = mode.name }
     }
 }

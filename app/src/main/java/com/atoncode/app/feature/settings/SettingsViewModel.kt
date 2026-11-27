@@ -17,6 +17,7 @@ import com.atoncode.app.data.repository.AtonRepository
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.PermissionCategory
 import com.atoncode.app.domain.model.PermissionDecision
+import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
 import com.atoncode.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -168,6 +169,13 @@ class SettingsViewModel(
                 onSuccess = { msg -> asyncState.value = false to "${provider.name}: $msg" },
                 onFailure = { err -> asyncState.value = false to "${provider.name}: ${err.message ?: "Connection failed"}" }
             )
+        }
+    }
+
+    fun setPermissionMode(mode: PermissionMode) {
+        viewModelScope.launch {
+            preferencesRepository.setPermissionMode(mode)
+            asyncState.value = asyncState.value.copy(second = "Permission mode: ${mode.label}")
         }
     }
 

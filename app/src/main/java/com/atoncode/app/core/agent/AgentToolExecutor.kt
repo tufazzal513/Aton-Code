@@ -1,0 +1,321 @@
+package com.atoncode.app.core.agent
+
+import com.atoncode.app.core.ai.ProviderToolCall
+import com.atoncode.app.core.database.PermissionRuleEntity
+import com.atoncode.app.core.database.ToolExecutionEntity
+import com.atoncode.app.domain.model.PermissionCategory
+import com.atoncode.app.domain.model.PermissionDecision
+import com.atoncode.app.domain.model.ToolExecutionStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import java.util.UUID
+
+data class ToolExecutionSessionState(
+    val sessionApprovedCategories: MutableSet<PermissionCategory> = mutableSetOf(),
+    val inspectedFiles: LinkedHashSet<String> = linkedSetOf(),
+    val modifiedFiles: LinkedHashSet<String> = linkedSetOf(),
+    var completedOperations: Int = 0,
+    var failedOperations: Int = 0
+)
+
+/**
+ * Mediates every tool invocation with:
+ * - Registry lookup & strict JSON argument validation
+ * - Path safety & Plan Mode enforcement
+ * - AgentPermissionManager policy + interactive approval suspension with diff preview
+ * - Per-tool execution timeout & Room persistence of ToolExecutionEntity + FileChangeEntity
+ */
+class AgentToolExecutor(
+    private val registry: AgentToolRegistry,
+    private val store: AgentStore,
+    private val permissionManager: AgentPermissionManager
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = false
+    }
+
+    suspend fun execute(
+        call: ProviderToolCall,
+        messageId: String,
+        context: AgentExecutionContext,
+        sessionState: ToolExecutionSessionState,
+        onEvent: suspend (AgentEvent) -> Unit,
+        approvalRequester: suspend (PendingApprovalRequest) -> PermissionDecision
+    ): AgentToolResult {
+        val startedAt = System.currentTimeMillis()
+        val executionId = UUID.randomUUID().toString()
+        val tool = registry.getTool(call.name)
+
+        if (tool == null) {
+            val err = "Unknown tool '${call.name}'. Only registered project tools may be invoked."
+            val failedExec = ToolExecutionEntity(
+                id = executionId,
+                sessionId = context.sessionId,
+                messageId = messageId,
+                taskId = context.taskId,
+                toolName = call.name,
+                argumentsJson = sanitizeTextForLog(call.argumentsJson),
+                summary = "Unknown tool: ${call.name}",
+                resultText = "",
+                errorMessage = err,
+                status = ToolExecutionStatus.FAILED.name,
+                durationMs = System.currentTimeMillis() - startedAt,
+                createdAt = startedAt,
+                completedAt = System.currentTimeMillis()
+            )
+            store.upsertToolExecution(failedExec)
+            onEvent(AgentEvent.ToolFinished(failedExec))
+            sessionState.failedOperations++
+            return AgentToolResult(call.name, false, failedExec.summary, "", errorMessage = err)
+        }
+
+        val parsedArgs: JsonObject = runCatching {
+            val elem = if (call.argumentsJson.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(call.argumentsJson)
+            elem as? JsonObject ?: throw IllegalArgumentException("Tool arguments must be a JSON object.")
+        }.getOrElse { err ->
+            val msg = "Invalid JSON arguments for ${tool.name}: ${err.message}"
+            val failedExec = ToolExecutionEntity(
+                id = executionId,
+                sessionId = context.sessionId,
+                messageId = messageId,
+                taskId = context.taskId,
+                toolName = tool.name,
+                argumentsJson = sanitizeTextForLog(call.argumentsJson),
+                summary = "Invalid arguments for ${tool.name}",
+                resultText = "",
+                errorMessage = msg,
+                status = ToolExecutionStatus.FAILED.name,
+                durationMs = System.currentTimeMillis() - startedAt,
+                createdAt = startedAt,
+                completedAt = System.currentTimeMillis()
+            )
+            store.upsertToolExecution(failedExec)
+            onEvent(AgentEvent.ToolFinished(failedExec))
+            sessionState.failedOperations++
+            return AgentToolResult(tool.name, false, failedExec.summary, "", errorMessage = msg)
+        }
+
+        val validationResult = tool.validateArguments(parsedArgs)
+        if (validationResult.isFailure) {
+            val msg = validationResult.exceptionOrNull()?.message ?: "Invalid parameters."
+            val failedExec = ToolExecutionEntity(
+                id = executionId,
+                sessionId = context.sessionId,
+                messageId = messageId,
+                taskId = context.taskId,
+                toolName = tool.name,
+                argumentsJson = sanitizeTextForLog(parsedArgs.toString()),
+                summary = tool.summarizeCall(parsedArgs),
+                targetPath = tool.extractTargetPaths(parsedArgs).firstOrNull(),
+                resultText = "",
+                errorMessage = msg,
+                status = ToolExecutionStatus.FAILED.name,
+                durationMs = System.currentTimeMillis() - startedAt,
+                createdAt = startedAt,
+                completedAt = System.currentTimeMillis()
+            )
+            store.upsertToolExecution(failedExec)
+            onEvent(AgentEvent.ToolFinished(failedExec))
+            sessionState.failedOperations++
+            return AgentToolResult(tool.name, false, failedExec.summary, "", targetPath = failedExec.targetPath, errorMessage = msg)
+        }
+
+        val targetPaths = tool.extractTargetPaths(parsedArgs)
+        val primaryPath = targetPaths.firstOrNull()
+        val summary = tool.summarizeCall(parsedArgs)
+
+        val initialStatus = when (tool.operationKind) {
+            ToolOperationKind.READ, ToolOperationKind.ANALYZE -> ToolExecutionStatus.READING_FILE
+            ToolOperationKind.SEARCH -> ToolExecutionStatus.SEARCHING_PROJECT
+            ToolOperationKind.CREATE -> ToolExecutionStatus.WRITING_FILE
+            ToolOperationKind.EDIT, ToolOperationKind.RENAME, ToolOperationKind.DELETE -> ToolExecutionStatus.EDITING_FILE
+            ToolOperationKind.COMMAND -> ToolExecutionStatus.RUNNING_COMMAND
+        }
+
+        var currentExec = ToolExecutionEntity(
+            id = executionId,
+            sessionId = context.sessionId,
+            messageId = messageId,
+            taskId = context.taskId,
+            toolName = tool.name,
+            argumentsJson = sanitizeTextForLog(parsedArgs.toString()),
+            summary = summary,
+            targetPath = primaryPath,
+            resultText = "",
+            status = initialStatus.name,
+            createdAt = startedAt
+        )
+        store.upsertToolExecution(currentExec)
+        onEvent(AgentEvent.ToolStarted(currentExec))
+
+        val eval = permissionManager.evaluate(
+            tool = tool,
+            targetPaths = targetPaths,
+            agentMode = context.agentMode,
+            permissionMode = context.permissionMode,
+            projectId = context.projectId,
+            sessionApprovedCategories = sessionState.sessionApprovedCategories,
+            mutatedFilesInTaskCount = sessionState.modifiedFiles.size
+        )
+
+        var recordedDecision: PermissionDecision? = null
+
+        if (eval.outcome == PermissionCheckOutcome.DENY) {
+            val deniedExec = currentExec.copy(
+                status = ToolExecutionStatus.DENIED.name,
+                errorMessage = eval.reason,
+                approvalDecision = PermissionDecision.DENY.name,
+                durationMs = System.currentTimeMillis() - startedAt,
+                completedAt = System.currentTimeMillis()
+            )
+            store.upsertToolExecution(deniedExec)
+            onEvent(AgentEvent.ToolFinished(deniedExec))
+            sessionState.failedOperations++
+            return AgentToolResult(tool.name, false, summary, "", targetPath = primaryPath, errorMessage = eval.reason)
+        }
+
+        if (eval.outcome == PermissionCheckOutcome.REQUIRE_APPROVAL) {
+            val diffPreview = runCatching { tool.previewDiff(parsedArgs, context) }.getOrNull()
+            val approvalId = UUID.randomUUID().toString()
+            val waitingExec = currentExec.copy(status = ToolExecutionStatus.WAITING_APPROVAL.name)
+            store.upsertToolExecution(waitingExec)
+            currentExec = waitingExec
+
+            val approvalRequest = PendingApprovalRequest(
+                approvalId = approvalId,
+                sessionId = context.sessionId,
+                taskId = context.taskId,
+                toolName = tool.name,
+                category = eval.category,
+                actionSummary = summary,
+                targetPaths = targetPaths,
+                diffPreview = diffPreview,
+                isSensitivePath = eval.isSensitivePath,
+                isBulkOperation = eval.isBulkOperation,
+                allowAlwaysOption = !eval.isSensitivePath && tool.operationKind != ToolOperationKind.DELETE
+            )
+            onEvent(AgentEvent.ApprovalRequested(approvalRequest))
+
+            val decision = approvalRequester(approvalRequest)
+            recordedDecision = decision
+            onEvent(AgentEvent.ApprovalResolved(approvalId, decision))
+
+            if (decision == PermissionDecision.DENY) {
+                val deniedExec = currentExec.copy(
+                    status = ToolExecutionStatus.DENIED.name,
+                    errorMessage = "User denied permission for ${eval.category.label}.",
+                    approvalDecision = decision.name,
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    completedAt = System.currentTimeMillis()
+                )
+                store.upsertToolExecution(deniedExec)
+                onEvent(AgentEvent.ToolFinished(deniedExec))
+                sessionState.failedOperations++
+                return AgentToolResult(
+                    toolName = tool.name,
+                    isSuccess = false,
+                    summary = summary,
+                    outputText = "",
+                    targetPath = primaryPath,
+                    errorMessage = "User denied approval for $summary."
+                )
+            }
+
+            if (decision == PermissionDecision.ALWAYS_ALLOW && approvalRequest.allowAlwaysOption) {
+                sessionState.sessionApprovedCategories.add(eval.category)
+                permissionManager.persistRuleDecision(
+                    category = eval.category,
+                    scope = context.projectId ?: "GLOBAL",
+                    decision = PermissionDecision.ALWAYS_ALLOW
+                )
+            }
+
+            currentExec = currentExec.copy(
+                status = initialStatus.name,
+                approvalDecision = decision.name
+            )
+            store.upsertToolExecution(currentExec)
+        }
+
+        return try {
+            val toolResult = withTimeout(context.toolTimeoutMs) {
+                tool.execute(parsedArgs, context)
+            }
+            val finishedAt = System.currentTimeMillis()
+            val persistedChange = toolResult.fileChange?.also { change ->
+                store.insertFileChange(change)
+                sessionState.modifiedFiles.add(change.newFilePath ?: change.filePath)
+            }
+            if (toolResult.isSuccess) {
+                sessionState.completedOperations++
+                if (!tool.operationKind.isMutating) {
+                    targetPaths.forEach { sessionState.inspectedFiles.add(it) }
+                } else if (persistedChange == null && primaryPath != null) {
+                    // e.g. create_directory
+                    sessionState.modifiedFiles.add(primaryPath)
+                }
+            } else {
+                sessionState.failedOperations++
+            }
+
+            val completedExec = currentExec.copy(
+                summary = toolResult.summary.ifBlank { summary },
+                targetPath = toolResult.targetPath ?: primaryPath,
+                resultText = sanitizeTextForLog(toolResult.outputText).take(4000),
+                errorMessage = toolResult.errorMessage?.let(::sanitizeTextForLog),
+                approvalDecision = recordedDecision?.name ?: currentExec.approvalDecision,
+                status = if (toolResult.isSuccess) ToolExecutionStatus.COMPLETED.name else ToolExecutionStatus.FAILED.name,
+                durationMs = finishedAt - startedAt,
+                completedAt = finishedAt
+            )
+            store.upsertToolExecution(completedExec)
+            onEvent(AgentEvent.ToolFinished(completedExec, persistedChange))
+            toolResult.copy(durationMs = finishedAt - startedAt)
+        } catch (ce: CancellationException) {
+            val cancelledExec = currentExec.copy(
+                status = ToolExecutionStatus.CANCELLED.name,
+                errorMessage = "Cancelled by user.",
+                durationMs = System.currentTimeMillis() - startedAt,
+                completedAt = System.currentTimeMillis()
+            )
+            runCatching { store.upsertToolExecution(cancelledExec) }
+            onEvent(AgentEvent.ToolFinished(cancelledExec))
+            throw ce
+        } catch (t: Throwable) {
+            val finishedAt = System.currentTimeMillis()
+            val errText = sanitizeTextForLog(t.message ?: "Tool execution failed.")
+            sessionState.failedOperations++
+            val failedExec = currentExec.copy(
+                status = ToolExecutionStatus.FAILED.name,
+                errorMessage = errText,
+                durationMs = finishedAt - startedAt,
+                completedAt = finishedAt
+            )
+            store.upsertToolExecution(failedExec)
+            onEvent(AgentEvent.ToolFinished(failedExec))
+            AgentToolResult(
+                toolName = tool.name,
+                isSuccess = false,
+                summary = summary,
+                outputText = "",
+                targetPath = primaryPath,
+                errorMessage = errText,
+                durationMs = finishedAt - startedAt
+            )
+        }
+    }
+
+    companion object {
+        private val secretPattern = Regex(
+            "(?:sk-[A-Za-z0-9_\\-]{12,}|AIza[0-9A-Za-z_\\-]{20,}|Bearer\\s+[A-Za-z0-9._\\-]{12,})",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun sanitizeTextForLog(text: String): String {
+            return secretPattern.replace(text) { "[REDACTED]" }
+        }
+    }
+}

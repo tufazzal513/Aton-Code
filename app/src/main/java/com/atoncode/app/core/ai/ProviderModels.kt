@@ -95,7 +95,8 @@ data class ProviderChatMessage(
     val content: String,
     val attachments: List<ChatImageAttachment> = emptyList(),
     val toolCalls: List<ProviderToolCall> = emptyList(),
-    val toolCallId: String? = null
+    val toolCallId: String? = null,
+    val toolName: String? = null
 )
 
 data class ChatCompletionRequest(

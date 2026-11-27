@@ -1,6 +1,8 @@
 package com.atoncode.app.data.repository
 
 import android.net.Uri
+import com.atoncode.app.core.agent.AgentRunManager
+import com.atoncode.app.core.agent.RoomAgentStore
 import com.atoncode.app.core.ai.ApiKeySelectionManager
 import com.atoncode.app.core.ai.ChatImageAttachment
 import com.atoncode.app.core.ai.DiscoveredModel
@@ -11,9 +13,11 @@ import com.atoncode.app.core.ai.ProviderError
 import com.atoncode.app.core.ai.ProviderErrorType
 import com.atoncode.app.core.ai.ProviderException
 import com.atoncode.app.core.ai.ProviderValidator
+import com.atoncode.app.core.database.AgentTaskEntity
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.AtonDatabase
 import com.atoncode.app.core.database.CustomCommandEntity
+import com.atoncode.app.core.database.FileChangeEntity
 import com.atoncode.app.core.database.McpServerEntity
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.ModelEntity
@@ -25,6 +29,8 @@ import com.atoncode.app.core.database.SessionEntity
 import com.atoncode.app.core.database.SkillEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
 import com.atoncode.app.core.files.ProjectFileManager
+import com.atoncode.app.core.files.ProjectStorageOperations
+import com.atoncode.app.core.files.SafProjectStorageBackend
 import com.atoncode.app.core.security.SecureKeyStore
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ApiProtocol
@@ -50,11 +56,21 @@ class AtonRepository(
         keySelectionManager = keySelectionManager
     )
 
+    val agentRunManager: AgentRunManager = AgentRunManager(
+        store = RoomAgentStore(db),
+        secretRetriever = { keyId -> keyStore.retrieveSecret(keyId) },
+        adapterRegistry = adapterRegistry,
+        storageResolver = { projectId -> resolveProjectStorage(projectId) },
+        keySelectionManager = keySelectionManager
+    )
+
     // Sessions
     val sessions: Flow<List<SessionEntity>> = db.sessionDao().observeAll()
     fun observeSession(id: String): Flow<SessionEntity?> = db.sessionDao().observeById(id)
     fun observeMessages(sessionId: String): Flow<List<MessageEntity>> = db.messageDao().observeForSession(sessionId)
     fun observeToolExecutions(sessionId: String): Flow<List<ToolExecutionEntity>> = db.toolExecutionDao().observeForSession(sessionId)
+    fun observeAgentTasks(sessionId: String): Flow<List<AgentTaskEntity>> = db.agentTaskDao().observeForSession(sessionId)
+    fun observeFileChanges(sessionId: String): Flow<List<FileChangeEntity>> = db.fileChangeDao().observeForSession(sessionId)
 
     suspend fun createSession(
         title: String,
@@ -102,11 +118,18 @@ class AtonRepository(
     }
 
     suspend fun deleteSession(sessionId: String) {
+        agentRunManager.stopAgent(sessionId)
+        db.toolExecutionDao().deleteForSession(sessionId)
+        db.fileChangeDao().deleteForSession(sessionId)
+        db.agentTaskDao().deleteForSession(sessionId)
         db.messageDao().deleteForSession(sessionId)
         db.sessionDao().deleteById(sessionId)
     }
 
     suspend fun clearAllSessions() {
+        db.toolExecutionDao().clearAll()
+        db.fileChangeDao().clearAll()
+        db.agentTaskDao().clearAll()
         db.messageDao().clearAll()
         db.sessionDao().clearAll()
     }
@@ -236,6 +259,15 @@ class AtonRepository(
     fun hasProjectPermission(treeUriString: String): Boolean {
         return runCatching { fileManager.hasPersistedPermission(Uri.parse(treeUriString)) }
             .getOrDefault(false)
+    }
+
+    suspend fun resolveProjectStorage(projectId: String): ProjectStorageOperations? {
+        val project = db.projectDao().getById(projectId) ?: return null
+        val uri = runCatching { Uri.parse(project.treeUri) }.getOrNull() ?: return null
+        if (!runCatching { fileManager.hasPersistedPermission(uri) }.getOrDefault(false)) {
+            return null
+        }
+        return SafProjectStorageBackend(fileManager, uri)
     }
 
     suspend fun getProject(projectId: String): ProjectEntity? = db.projectDao().getById(projectId)
