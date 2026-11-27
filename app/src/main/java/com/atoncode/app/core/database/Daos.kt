@@ -57,8 +57,23 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC")
     fun observeForSession(sessionId: String): Flow<List<MessageEntity>>
 
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC")
+    suspend fun getForSession(sessionId: String): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): MessageEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: MessageEntity)
+
+    @Query("UPDATE messages SET content = :content, status = :status WHERE id = :id")
+    suspend fun updateStreamingContent(id: String, content: String, status: String)
+
+    @Query("DELETE FROM messages WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM messages WHERE sessionId = :sessionId AND createdAt > :afterTimestamp")
+    suspend fun deleteAfterTimestamp(sessionId: String, afterTimestamp: Long)
 
     @Query("DELETE FROM messages WHERE sessionId = :sessionId")
     suspend fun deleteForSession(sessionId: String)

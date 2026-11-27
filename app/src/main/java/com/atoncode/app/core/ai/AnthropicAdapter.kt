@@ -138,11 +138,17 @@ class AnthropicAdapter(
             val obj = el as? JsonObject ?: return@mapNotNull null
             val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val display = obj["display_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: id
+            val lowerId = id.lowercase()
+            val supportsVision = lowerId.contains("claude-3") ||
+                lowerId.contains("claude-sonnet-4") ||
+                lowerId.contains("claude-opus-4") ||
+                lowerId.contains("claude-haiku-4")
             DiscoveredModel(
                 modelId = id,
                 displayName = display,
                 supportsText = true,
                 supportsStreaming = true,
+                supportsImageInput = supportsVision,
                 supportsToolCalling = true
             )
         }.sortedBy { it.modelId.lowercase() }
@@ -204,6 +210,8 @@ class AnthropicAdapter(
         var stopReason: String? = null
         val toolCalls = linkedMapOf<Int, Triple<String, String, StringBuilder>>()
         var emittedFailure = false
+        var validFrames = 0
+        var malformedFrames = 0
 
         httpClient.streamSse(
             url = apiUrl(endpointCheck.normalizedUrl, "/messages"),
@@ -217,7 +225,11 @@ class AnthropicAdapter(
                 }
                 is StreamLineEvent.Sse -> {
                     val root = runCatching { json.decodeFromString(JsonObject.serializer(), ev.frame.data) }.getOrNull()
-                        ?: return@collect
+                    if (root == null) {
+                        malformedFrames++
+                        return@collect
+                    }
+                    validFrames++
                     val type = ev.frame.event ?: root["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     when (type) {
                         "message_start" -> {
@@ -275,15 +287,19 @@ class AnthropicAdapter(
                 is StreamLineEvent.Ndjson -> Unit
                 StreamLineEvent.Completed -> {
                     if (!emittedFailure) {
-                        val usage = if (inputTokens > 0 || outputTokens > 0) {
-                            TokenUsage(inputTokens, outputTokens, inputTokens + outputTokens, request.modelId, provider.id).also {
-                                emit(ChatStreamEvent.Usage(it))
+                        if (validFrames == 0 && malformedFrames > 0) {
+                            emit(ChatStreamEvent.Error(ProviderError(ProviderErrorType.MALFORMED_JSON, "Anthropic returned malformed streaming data.")))
+                        } else {
+                            val usage = if (inputTokens > 0 || outputTokens > 0) {
+                                TokenUsage(inputTokens, outputTokens, inputTokens + outputTokens, request.modelId, provider.id).also {
+                                    emit(ChatStreamEvent.Usage(it))
+                                }
+                            } else null
+                            val calls = toolCalls.values.map {
+                                ProviderToolCall(it.first, it.second, it.third.toString().ifBlank { "{}" })
                             }
-                        } else null
-                        val calls = toolCalls.values.map {
-                            ProviderToolCall(it.first, it.second, it.third.toString().ifBlank { "{}" })
+                            emit(ChatStreamEvent.Completed(textSb.toString(), calls, usage, stopReason))
                         }
-                        emit(ChatStreamEvent.Completed(textSb.toString(), calls, usage, stopReason))
                     }
                 }
             }
@@ -306,7 +322,28 @@ class AnthropicAdapter(
             request.messages.filter { it.role != "system" }.forEach { msg ->
                 add(buildJsonObject {
                     put("role", if (msg.role == "tool") "user" else msg.role)
-                    put("content", msg.content)
+                    if (msg.attachments.isEmpty()) {
+                        put("content", msg.content)
+                    } else {
+                        put("content", buildJsonArray {
+                            msg.attachments.forEach { att ->
+                                add(buildJsonObject {
+                                    put("type", "image")
+                                    put("source", buildJsonObject {
+                                        put("type", "base64")
+                                        put("media_type", att.mimeType)
+                                        put("data", att.base64Data)
+                                    })
+                                })
+                            }
+                            if (msg.content.isNotBlank()) {
+                                add(buildJsonObject {
+                                    put("type", "text")
+                                    put("text", msg.content)
+                                })
+                            }
+                        })
+                    }
                 })
             }
         })

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.atoncode.app.domain.model.AgentMode
+import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.ReasoningEffort
 import com.atoncode.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -29,7 +30,8 @@ data class UserPreferences(
     val webSearchApiUrl: String = "https://api.tavily.com/search",
     val defaultProviderId: String = "anthropic",
     val defaultModelId: String = "",
-    val contextCompactionLimit: Int = 24
+    val contextCompactionLimit: Int = 24,
+    val contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -48,6 +50,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DEFAULT_PROVIDER_ID = stringPreferencesKey("default_provider_id")
         val DEFAULT_MODEL_ID = stringPreferencesKey("default_model_id")
         val CONTEXT_LIMIT = intPreferencesKey("context_compaction_limit")
+        val CONTEXT_STRATEGY = stringPreferencesKey("context_strategy")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.atonDataStore.data.map { prefs ->
@@ -64,7 +67,8 @@ class UserPreferencesRepository(private val context: Context) {
             webSearchApiUrl = prefs[Keys.WEB_SEARCH_API_URL] ?: "https://api.tavily.com/search",
             defaultProviderId = prefs[Keys.DEFAULT_PROVIDER_ID] ?: "anthropic",
             defaultModelId = prefs[Keys.DEFAULT_MODEL_ID] ?: "",
-            contextCompactionLimit = prefs[Keys.CONTEXT_LIMIT] ?: 24
+            contextCompactionLimit = prefs[Keys.CONTEXT_LIMIT] ?: 24,
+            contextStrategy = prefs[Keys.CONTEXT_STRATEGY]?.let { runCatching { ContextStrategy.valueOf(it) }.getOrNull() } ?: ContextStrategy.SLIDING_WINDOW
         )
     }
 
@@ -112,6 +116,10 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setContextCompactionLimit(limit: Int) {
-        context.atonDataStore.edit { it[Keys.CONTEXT_LIMIT] = limit.coerceIn(8, 100) }
+        context.atonDataStore.edit { it[Keys.CONTEXT_LIMIT] = limit.coerceIn(4, 100) }
+    }
+
+    suspend fun setContextStrategy(strategy: ContextStrategy) {
+        context.atonDataStore.edit { it[Keys.CONTEXT_STRATEGY] = strategy.name }
     }
 }

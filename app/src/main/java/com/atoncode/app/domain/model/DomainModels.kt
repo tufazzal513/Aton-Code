@@ -19,6 +19,11 @@ enum class ReasoningEffort(val label: String) {
     HIGH("High")
 }
 
+enum class ContextStrategy(val label: String, val description: String) {
+    SLIDING_WINDOW("Sliding Window", "Keep the most recent conversation messages up to your turn limit."),
+    TOKEN_AWARE("Token-Aware Budget", "Fit recent messages within the model's known context window when available.")
+}
+
 enum class ApiProtocol(val label: String) {
     OPENAI_CHAT_COMPLETIONS("OpenAI Chat Completions"),
     OPENAI_RESPONSES("OpenAI Responses API"),

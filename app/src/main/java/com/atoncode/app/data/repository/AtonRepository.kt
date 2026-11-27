@@ -2,19 +2,15 @@ package com.atoncode.app.data.repository
 
 import android.net.Uri
 import com.atoncode.app.core.ai.ApiKeySelectionManager
-import com.atoncode.app.core.ai.ChatCompletionRequest
-import com.atoncode.app.core.ai.ChatStreamEvent
+import com.atoncode.app.core.ai.ChatImageAttachment
 import com.atoncode.app.core.ai.DiscoveredModel
 import com.atoncode.app.core.ai.ProviderAdapterRegistry
 import com.atoncode.app.core.ai.ProviderCatalog
-import com.atoncode.app.core.ai.ProviderChatMessage
 import com.atoncode.app.core.ai.ProviderConnectionResult
 import com.atoncode.app.core.ai.ProviderError
-import com.atoncode.app.core.ai.ProviderErrorClassifier
 import com.atoncode.app.core.ai.ProviderErrorType
 import com.atoncode.app.core.ai.ProviderException
 import com.atoncode.app.core.ai.ProviderValidator
-import com.atoncode.app.core.ai.TokenUsage
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.AtonDatabase
 import com.atoncode.app.core.database.CustomCommandEntity
@@ -33,20 +29,12 @@ import com.atoncode.app.core.security.SecureKeyStore
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ApiProtocol
 import com.atoncode.app.domain.model.ConnectionStatus
+import com.atoncode.app.domain.model.ContextStrategy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import java.util.UUID
-
-sealed interface SessionStreamUpdate {
-    data class FallbackNotice(val message: String) : SessionStreamUpdate
-    data class StreamingText(val partialText: String) : SessionStreamUpdate
-    data class UsageReported(val usage: TokenUsage) : SessionStreamUpdate
-    data class Finished(val message: MessageEntity, val usage: TokenUsage?) : SessionStreamUpdate
-    data class Failed(val errorMessage: String) : SessionStreamUpdate
-}
 
 class AtonRepository(
     private val db: AtonDatabase,
@@ -55,6 +43,13 @@ class AtonRepository(
     private val adapterRegistry: ProviderAdapterRegistry = ProviderAdapterRegistry(),
     private val keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager()
 ) {
+    val chatRepository: ChatRepository = ChatRepository(
+        db = db,
+        secretRetriever = { keyId -> keyStore.retrieveSecret(keyId) },
+        adapterRegistry = adapterRegistry,
+        keySelectionManager = keySelectionManager
+    )
+
     // Sessions
     val sessions: Flow<List<SessionEntity>> = db.sessionDao().observeAll()
     fun observeSession(id: String): Flow<SessionEntity?> = db.sessionDao().observeById(id)
@@ -132,243 +127,53 @@ class AtonRepository(
     fun streamSessionReply(
         sessionId: String,
         content: String,
+        attachments: List<com.atoncode.app.core.ai.ChatImageAttachment> = emptyList(),
         attachmentSummary: String? = null,
-        autoFallbackEnabled: Boolean = true
-    ): Flow<SessionStreamUpdate> = flow {
-        val now = System.currentTimeMillis()
-        val userMsg = MessageEntity(
-            id = UUID.randomUUID().toString(),
-            sessionId = sessionId,
-            role = "user",
-            content = content,
-            attachmentSummary = attachmentSummary,
-            createdAt = now
-        )
-        db.messageDao().insert(userMsg)
+        autoFallbackEnabled: Boolean = true,
+        maxHistoryMessages: Int = 24,
+        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW
+    ): Flow<SessionStreamUpdate> = chatRepository.sendMessage(
+        sessionId = sessionId,
+        content = content,
+        attachments = attachments,
+        attachmentSummary = attachmentSummary,
+        autoFallbackEnabled = autoFallbackEnabled,
+        maxHistoryMessages = maxHistoryMessages,
+        contextStrategy = contextStrategy
+    )
 
-        val session = db.sessionDao().getById(sessionId) ?: return@flow
-        val provider = db.providerDao().getById(session.providerId)
-        if (provider == null || !provider.isEnabled) {
-            val errText = if (provider == null) {
-                "Provider '${session.providerId}' is not configured. Select an active provider in Settings → AI Providers."
-            } else {
-                "Provider '${provider.name}' is currently disabled. Enable it in Settings → AI Providers."
-            }
-            val msg = insertAssistantMessage(sessionId, errText, isError = true, now + 1)
-            updateSessionSummary(session, content, session.messageCount + 1, now)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
-            return@flow
-        }
-
-        val resolvedModel = session.modelId.ifBlank {
-            provider.customModelId.ifBlank { provider.defaultModelId }
-        }
-        if (resolvedModel.isBlank()) {
-            val errText = "No model selected for ${provider.name}. Open the Model Selector or Settings → Models to pick or enter a model ID."
-            val msg = insertAssistantMessage(sessionId, errText, isError = true, now + 1)
-            updateSessionSummary(session, content, session.messageCount + 1, now)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
-            return@flow
-        }
-
-        val adapter = adapterRegistry.adapterFor(provider)
-        if (adapter == null) {
-            val errText = "Protocol '${provider.protocol}' is unsupported."
-            val msg = insertAssistantMessage(sessionId, errText, isError = true, now + 1)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
-            return@flow
-        }
-
-        val keys = db.apiKeyMetadataDao().getEnabledForProvider(provider.id)
-        val requiresKey = !provider.isLocal && !provider.isCustom
-        if (requiresKey && keys.isEmpty()) {
-            val errText = "No enabled API key is configured for ${provider.name}. Open Settings → Providers & API Keys to add your key."
-            val msg = insertAssistantMessage(sessionId, errText, isError = true, now + 1)
-            updateSessionSummary(session, content, session.messageCount + 1, now)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
-            return@flow
-        }
-
-        val historyMessages = db.messageDao().observeForSession(sessionId).first()
-            .filter { !it.isError && (it.role == "user" || it.role == "assistant") }
-            .takeLast(20)
-            .map { ProviderChatMessage(role = it.role, content = it.content) }
-
-        val systemPrompt = buildString {
-            append("You are ATON CODE, an Android coding assistant operating in ${session.agentMode} mode.")
-            if (!session.projectName.isNullOrBlank()) {
-                append(" Active project: ${session.projectName}.")
-            }
-            if (session.agentMode == AgentMode.PLAN.name) {
-                append(" Do not propose destructive mutations; analyze and outline a clear plan.")
-            }
-        }
-
-        val request = ChatCompletionRequest(
-            modelId = resolvedModel,
-            messages = historyMessages,
-            systemPrompt = systemPrompt,
-            stream = provider.supportsStreaming
-        )
-
-        val attemptedKeyIds = mutableSetOf<String>()
-        var currentKey: ApiKeyMetadataEntity? = if (keys.isEmpty()) null else {
-            val initial = keySelectionManager.selectInitialKey(keys, session.preferredApiKeyId, attemptedKeyIds)
-            if (initial.selectedKey == null) {
-                val blocked = initial.blockedReason ?: "No usable API keys available."
-                val msg = insertAssistantMessage(sessionId, blocked, isError = true, now + 1)
-                updateSessionSummary(session, content, session.messageCount + 1, now)
-                emit(SessionStreamUpdate.Failed(blocked))
-                emit(SessionStreamUpdate.Finished(msg, null))
-                return@flow
-            }
-            initial.selectedKey
-        }
-
-        var completed = false
-        while (!completed) {
-            val rawKey = currentKey?.let { keyStore.retrieveSecret(it.id) }
-            if (currentKey != null && rawKey.isNullOrBlank() && requiresKey) {
-                val errText = "Encrypted secret for key '${currentKey.label}' is unavailable. Re-save this API key."
-                val msg = insertAssistantMessage(sessionId, errText, isError = true, now + 1)
-                emit(SessionStreamUpdate.Failed(errText))
-                emit(SessionStreamUpdate.Finished(msg, null))
-                return@flow
-            }
-
-            val accumulated = StringBuilder()
-            var streamUsage: TokenUsage? = null
-            var streamError: ProviderError? = null
-
-            adapter.streamChat(provider, rawKey, request).collect { ev ->
-                when (ev) {
-                    is ChatStreamEvent.TextDelta -> {
-                        accumulated.append(ev.text)
-                        emit(SessionStreamUpdate.StreamingText(accumulated.toString()))
-                    }
-                    is ChatStreamEvent.ReasoningDelta -> Unit
-                    is ChatStreamEvent.ToolCallDelta -> Unit
-                    is ChatStreamEvent.Usage -> {
-                        streamUsage = ev.usage
-                        emit(SessionStreamUpdate.UsageReported(ev.usage))
-                    }
-                    is ChatStreamEvent.Completed -> {
-                        val finalText = ev.fullText.ifBlank { accumulated.toString() }
-                        val finalUsage = ev.usage ?: streamUsage
-                        currentKey?.let { usedKey ->
-                            db.apiKeyMetadataDao().upsert(keySelectionManager.applySuccessMetadata(usedKey))
-                        }
-                        db.providerDao().upsert(
-                            provider.copy(
-                                connectionStatus = ConnectionStatus.CONNECTED.name,
-                                lastTestedAt = System.currentTimeMillis()
-                            )
-                        )
-                        if (finalUsage != null) {
-                            db.sessionDao().recordTokenUsage(
-                                id = sessionId,
-                                inputTokens = finalUsage.inputTokens,
-                                outputTokens = finalUsage.outputTokens,
-                                totalTokens = finalUsage.totalTokens
-                            )
-                        }
-                        val assistantMsg = insertAssistantMessage(
-                            sessionId = sessionId,
-                            text = finalText.ifBlank { "(Empty response from ${provider.name})" },
-                            isError = false,
-                            timestamp = System.currentTimeMillis()
-                        )
-                        updateSessionSummary(session, content, session.messageCount + 2, System.currentTimeMillis())
-                        emit(SessionStreamUpdate.Finished(assistantMsg, finalUsage))
-                        completed = true
-                    }
-                    is ChatStreamEvent.Error -> {
-                        streamError = ev.error
-                    }
-                }
-            }
-
-            if (!completed) {
-                val err = streamError ?: ProviderError(ProviderErrorType.NETWORK_ERROR, "Connection closed unexpectedly.")
-                val failedKey = currentKey
-                if (failedKey != null) {
-                    attemptedKeyIds.add(failedKey.id)
-                    db.apiKeyMetadataDao().upsert(keySelectionManager.applyFailureMetadata(failedKey, err))
-                }
-
-                // Attempt automatic fallback ONLY before emitting response text and ONLY for eligible errors within same provider
-                if (accumulated.isEmpty() && failedKey != null && err.isEligibleForKeyFallback) {
-                    val fallback = keySelectionManager.selectNextFallbackKey(
-                        keys = keys,
-                        failedKey = failedKey,
-                        error = err,
-                        autoFallbackEnabled = autoFallbackEnabled,
-                        attemptedKeyIds = attemptedKeyIds
-                    )
-                    if (fallback.selectedKey != null) {
-                        fallback.fallbackNotice?.let { notice ->
-                            db.providerConnectionDao().upsert(
-                                ProviderConnectionEntity(
-                                    providerId = provider.id,
-                                    status = ConnectionStatus.RATE_LIMITED.name,
-                                    diagnosticMessage = notice,
-                                    errorType = err.type.name,
-                                    lastFallbackNotice = notice,
-                                    lastTestedAt = System.currentTimeMillis()
-                                )
-                            )
-                            emit(SessionStreamUpdate.FallbackNotice(notice))
-                        }
-                        currentKey = fallback.selectedKey
-                        continue
-                    }
-                }
-
-                val errMsg = insertAssistantMessage(sessionId, err.message, isError = true, System.currentTimeMillis())
-                updateSessionSummary(session, content, session.messageCount + 2, System.currentTimeMillis())
-                emit(SessionStreamUpdate.Failed(err.message))
-                emit(SessionStreamUpdate.Finished(errMsg, streamUsage))
-                completed = true
-            }
-        }
-    }
-
-    private suspend fun insertAssistantMessage(
+    fun regenerateLastResponse(
         sessionId: String,
-        text: String,
-        isError: Boolean,
-        timestamp: Long
-    ): MessageEntity {
-        val msg = MessageEntity(
-            id = UUID.randomUUID().toString(),
-            sessionId = sessionId,
-            role = "assistant",
-            content = text,
-            isError = isError,
-            createdAt = timestamp
-        )
-        db.messageDao().insert(msg)
-        return msg
+        autoFallbackEnabled: Boolean = true,
+        maxHistoryMessages: Int = 24,
+        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW
+    ): Flow<SessionStreamUpdate> = chatRepository.regenerateLastResponse(
+        sessionId = sessionId,
+        autoFallbackEnabled = autoFallbackEnabled,
+        maxHistoryMessages = maxHistoryMessages,
+        contextStrategy = contextStrategy
+    )
+
+    fun retryFailedMessage(
+        sessionId: String,
+        failedMessageId: String,
+        autoFallbackEnabled: Boolean = true,
+        maxHistoryMessages: Int = 24,
+        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW
+    ): Flow<SessionStreamUpdate> = chatRepository.retryFailedMessage(
+        sessionId = sessionId,
+        failedMessageId = failedMessageId,
+        autoFallbackEnabled = autoFallbackEnabled,
+        maxHistoryMessages = maxHistoryMessages,
+        contextStrategy = contextStrategy
+    )
+
+    suspend fun deleteMessage(sessionId: String, messageId: String) {
+        chatRepository.deleteMessage(sessionId, messageId)
     }
 
-    private suspend fun updateSessionSummary(
-        session: SessionEntity,
-        userContent: String,
-        newCount: Int,
-        timestamp: Long
-    ) {
-        val latest = db.sessionDao().getById(session.id) ?: session
-        db.sessionDao().upsert(
-            latest.copy(
-                messageCount = newCount,
-                lastActivitySummary = userContent.take(80),
-                updatedAt = timestamp
-            )
-        )
+    suspend fun summarizeOlderContext(sessionId: String, keepRecentCount: Int = 6): Result<MessageEntity> {
+        return chatRepository.summarizeOlderContext(sessionId, keepRecentCount)
     }
 
     // Projects

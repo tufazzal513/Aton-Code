@@ -150,6 +150,8 @@ class OllamaAdapter(
         var lastUsage: TokenUsage? = null
         var finishReason: String? = null
         var emittedFailure = false
+        var validFrames = 0
+        var malformedFrames = 0
 
         httpClient.streamNdjson(
             url = "${endpointCheck.normalizedUrl}/api/chat",
@@ -162,6 +164,17 @@ class OllamaAdapter(
                     emit(ChatStreamEvent.Error(ev.error))
                 }
                 is StreamLineEvent.Ndjson -> {
+                    val root = runCatching { json.decodeFromString(JsonObject.serializer(), ev.line) }.getOrNull()
+                    if (root == null) {
+                        malformedFrames++
+                        return@collect
+                    }
+                    validFrames++
+                    root["error"]?.jsonPrimitive?.contentOrNull?.let { errMsg ->
+                        emittedFailure = true
+                        emit(ChatStreamEvent.Error(ProviderError(ProviderErrorType.SERVER_ERROR, errMsg)))
+                        return@collect
+                    }
                     val frame = parseChatFrame(provider.id, request.modelId, ev.line).getOrNull() ?: return@collect
                     if (frame.fullText.isNotEmpty()) {
                         textSb.append(frame.fullText)
@@ -182,7 +195,11 @@ class OllamaAdapter(
                 is StreamLineEvent.Sse -> Unit
                 StreamLineEvent.Completed -> {
                     if (!emittedFailure) {
-                        emit(ChatStreamEvent.Completed(textSb.toString(), calls, lastUsage, finishReason))
+                        if (validFrames == 0 && malformedFrames > 0) {
+                            emit(ChatStreamEvent.Error(ProviderError(ProviderErrorType.MALFORMED_JSON, "Ollama returned malformed streaming JSON.")))
+                        } else {
+                            emit(ChatStreamEvent.Completed(textSb.toString(), calls, lastUsage, finishReason))
+                        }
                     }
                 }
             }
@@ -204,6 +221,11 @@ class OllamaAdapter(
                     add(buildJsonObject {
                         put("role", msg.role)
                         put("content", msg.content)
+                        if (msg.attachments.isNotEmpty()) {
+                            put("images", buildJsonArray {
+                                msg.attachments.forEach { att -> add(kotlinx.serialization.json.JsonPrimitive(att.base64Data)) }
+                            })
+                        }
                     })
                 }
             })

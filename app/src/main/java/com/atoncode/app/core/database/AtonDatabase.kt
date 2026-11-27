@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
         CustomCommandEntity::class,
         SkillEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AtonDatabase : RoomDatabase() {
@@ -130,6 +130,20 @@ abstract class AtonDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'")
+                db.execSQL("ALTER TABLE messages ADD COLUMN providerId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE messages ADD COLUMN modelId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE messages ADD COLUMN errorMessage TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE messages ADD COLUMN errorType TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE messages ADD COLUMN inputTokens INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE messages ADD COLUMN outputTokens INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE messages ADD COLUMN totalTokens INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE messages ADD COLUMN requestMetadataJson TEXT DEFAULT NULL")
+            }
+        }
+
         fun getInstance(context: Context): AtonDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
@@ -142,7 +156,7 @@ abstract class AtonDatabase : RoomDatabase() {
                 AtonDatabase::class.java,
                 "aton_code.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

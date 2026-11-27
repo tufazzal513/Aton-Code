@@ -22,6 +22,14 @@ data class SessionEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+object MessageStatus {
+    const val SENDING = "SENDING"
+    const val STREAMING = "STREAMING"
+    const val COMPLETED = "COMPLETED"
+    const val STOPPED = "STOPPED"
+    const val ERROR = "ERROR"
+}
+
 @Entity(tableName = "messages")
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -30,6 +38,15 @@ data class MessageEntity(
     val content: String,
     val attachmentSummary: String? = null,
     val isError: Boolean = false,
+    val status: String = MessageStatus.COMPLETED,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val errorMessage: String? = null,
+    val errorType: String? = null,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val totalTokens: Int? = null,
+    val requestMetadataJson: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 

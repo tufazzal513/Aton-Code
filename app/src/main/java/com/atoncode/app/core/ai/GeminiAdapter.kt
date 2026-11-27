@@ -124,6 +124,7 @@ class GeminiAdapter(
                 contextWindow = ctx,
                 supportsText = true,
                 supportsStreaming = "streamGenerateContent" in methods || methods.isEmpty(),
+                supportsImageInput = modelId.lowercase().contains("gemini"),
                 supportsToolCalling = true,
                 supportsStructuredOutput = true
             )
@@ -169,6 +170,8 @@ class GeminiAdapter(
         var lastUsage: TokenUsage? = null
         var finishReason: String? = null
         var emittedFailure = false
+        var validFrames = 0
+        var malformedFrames = 0
 
         httpClient.streamSse(url, buildGenerateBody(provider, request), buildHeaders(provider, apiKey)).collect { ev ->
             when (ev) {
@@ -177,6 +180,18 @@ class GeminiAdapter(
                     emit(ChatStreamEvent.Error(ev.error))
                 }
                 is StreamLineEvent.Sse -> {
+                    val root = runCatching { json.decodeFromString(JsonObject.serializer(), ev.frame.data) }.getOrNull()
+                    if (root == null) {
+                        malformedFrames++
+                        return@collect
+                    }
+                    validFrames++
+                    (root["error"] as? JsonObject)?.let { errObj ->
+                        val msg = errObj["message"]?.jsonPrimitive?.contentOrNull ?: "Gemini stream error"
+                        emittedFailure = true
+                        emit(ChatStreamEvent.Error(ProviderError(ProviderErrorType.SERVER_ERROR, msg)))
+                        return@collect
+                    }
                     val parsed = parseGenerateResponse(provider.id, cleanModel, ev.frame.data).getOrNull() ?: return@collect
                     if (parsed.fullText.isNotEmpty()) {
                         textSb.append(parsed.fullText)
@@ -197,7 +212,11 @@ class GeminiAdapter(
                 is StreamLineEvent.Ndjson -> Unit
                 StreamLineEvent.Completed -> {
                     if (!emittedFailure) {
-                        emit(ChatStreamEvent.Completed(textSb.toString(), calls, lastUsage, finishReason))
+                        if (validFrames == 0 && malformedFrames > 0) {
+                            emit(ChatStreamEvent.Error(ProviderError(ProviderErrorType.MALFORMED_JSON, "Gemini returned malformed streaming data.")))
+                        } else {
+                            emit(ChatStreamEvent.Completed(textSb.toString(), calls, lastUsage, finishReason))
+                        }
                     }
                 }
             }
@@ -218,7 +237,17 @@ class GeminiAdapter(
                 add(buildJsonObject {
                     put("role", role)
                     put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", msg.content) })
+                        msg.attachments.forEach { att ->
+                            add(buildJsonObject {
+                                put("inlineData", buildJsonObject {
+                                    put("mimeType", att.mimeType)
+                                    put("data", att.base64Data)
+                                })
+                            })
+                        }
+                        if (msg.content.isNotBlank() || msg.attachments.isEmpty()) {
+                            add(buildJsonObject { put("text", msg.content) })
+                        }
                     })
                 })
             }

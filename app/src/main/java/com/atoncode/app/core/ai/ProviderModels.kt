@@ -81,9 +81,19 @@ data class ProviderToolCall(
     val argumentsJson: String
 )
 
+data class ChatImageAttachment(
+    val id: String,
+    val displayName: String,
+    val mimeType: String,
+    val base64Data: String,
+    val sizeBytes: Long,
+    val localUriString: String? = null
+)
+
 data class ProviderChatMessage(
     val role: String, // "system", "user", "assistant", "tool"
     val content: String,
+    val attachments: List<ChatImageAttachment> = emptyList(),
     val toolCalls: List<ProviderToolCall> = emptyList(),
     val toolCallId: String? = null
 )

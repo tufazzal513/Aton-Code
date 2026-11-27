@@ -10,23 +10,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,6 +45,8 @@ import com.atoncode.app.core.database.ModelEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.ui.theme.LocalAtonColors
 import com.atoncode.app.domain.model.AgentMode
+import com.atoncode.app.domain.model.ContextStrategy
+import kotlin.math.roundToInt
 
 @Composable
 fun AgentModePickerDialog(
@@ -247,6 +255,103 @@ fun ProviderModelPickerDialog(
                 },
                 modifier = Modifier.testTag("apply_session_model_button")
             ) { Text("Apply") }
+        }
+    )
+}
+
+@Composable
+fun ChatContextDialog(
+    currentStrategy: ContextStrategy,
+    currentLimit: Int,
+    knownContextWindow: Int?,
+    totalMessages: Int,
+    isSummarizing: Boolean,
+    onSetStrategy: (ContextStrategy) -> Unit,
+    onSetLimit: (Int) -> Unit,
+    onSummarizeOlder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var sliderVal by remember(currentLimit) { mutableFloatStateOf(currentLimit.toFloat()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Conversation Context") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = if (knownContextWindow != null) {
+                        "Model context window: $knownContextWindow tokens · History: $totalMessages messages"
+                    } else {
+                        "Model context window: not reported by provider · History: $totalMessages messages"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text("Context Strategy", style = MaterialTheme.typography.titleSmall)
+                ContextStrategy.entries.forEach { strategy ->
+                    val selected = strategy == currentStrategy
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSetStrategy(strategy) },
+                        shape = MaterialTheme.shapes.small,
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else LocalAtonColors.current.subtleBorder
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(strategy.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                strategy.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = "Max recent messages sent: ${sliderVal.roundToInt()}",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Slider(
+                        value = sliderVal,
+                        onValueChange = { sliderVal = it },
+                        onValueChangeFinished = { onSetLimit(sliderVal.roundToInt()) },
+                        valueRange = 4f..60f
+                    )
+                }
+
+                if (totalMessages > 6) {
+                    OutlinedButton(
+                        onClick = onSummarizeOlder,
+                        enabled = !isSummarizing,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("summarize_context_button")
+                    ) {
+                        if (isSummarizing) {
+                            CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp).size(16.dp), strokeWidth = 2.dp)
+                            Text("Summarizing via AI…")
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                            Text("Summarize Earlier Turns")
+                        }
+                    }
+                    Text(
+                        text = "Uses your active AI provider to create a summary note without deleting history.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
         }
     )
 }

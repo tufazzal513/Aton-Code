@@ -294,6 +294,8 @@ class OpenAiCompatibleAdapter(
         var finishReason: String? = null
         val toolCallBuilders = linkedMapOf<Int, MutableToolCall>()
         var emittedFailure = false
+        var validFrames = 0
+        var malformedFrames = 0
 
         httpClient.streamSse(url, body, headers).collect { event ->
             when (event) {
@@ -305,42 +307,46 @@ class OpenAiCompatibleAdapter(
                     val data = event.frame.data.trim()
                     if (data == "[DONE]" || data.isEmpty()) return@collect
 
-                    if (protocol == ApiProtocol.OPENAI_RESPONSES) {
-                        parseResponsesSse(provider.id, request.modelId, event.frame.event, data, textAccum, toolCallBuilders)
-                            .forEach { ev ->
-                                when (ev) {
-                                    is ChatStreamEvent.Usage -> lastUsage = ev.usage
-                                    is ChatStreamEvent.Completed -> finishReason = ev.finishReason
-                                    else -> Unit
-                                }
-                                emit(ev)
-                            }
+                    val rootObj = runCatching { json.decodeFromString(JsonObject.serializer(), data) }.getOrNull()
+                    if (rootObj == null) {
+                        malformedFrames++
+                        return@collect
+                    }
+                    validFrames++
+
+                    val parsedEvents = if (protocol == ApiProtocol.OPENAI_RESPONSES) {
+                        parseResponsesSse(provider.id, request.modelId, event.frame.event, rootObj, textAccum, toolCallBuilders)
                     } else {
-                        parseChatCompletionsSse(provider.id, request.modelId, data, textAccum, toolCallBuilders)
-                            .forEach { ev ->
-                                when (ev) {
-                                    is ChatStreamEvent.Usage -> lastUsage = ev.usage
-                                    is ChatStreamEvent.Completed -> finishReason = ev.finishReason
-                                    else -> Unit
-                                }
-                                emit(ev)
-                            }
+                        parseChatCompletionsSse(provider.id, request.modelId, rootObj, textAccum, toolCallBuilders)
+                    }
+                    parsedEvents.forEach { ev ->
+                        when (ev) {
+                            is ChatStreamEvent.Usage -> lastUsage = ev.usage
+                            is ChatStreamEvent.Completed -> finishReason = ev.finishReason
+                            is ChatStreamEvent.Error -> emittedFailure = true
+                            else -> Unit
+                        }
+                        emit(ev)
                     }
                 }
                 is StreamLineEvent.Ndjson -> Unit
                 StreamLineEvent.Completed -> {
                     if (!emittedFailure) {
-                        val calls = toolCallBuilders.values.map {
-                            ProviderToolCall(it.id, it.name, it.arguments.toString())
-                        }
-                        emit(
-                            ChatStreamEvent.Completed(
-                                fullText = textAccum.toString(),
-                                toolCalls = calls,
-                                usage = lastUsage,
-                                finishReason = finishReason
+                        if (validFrames == 0 && malformedFrames > 0) {
+                            emit(ChatStreamEvent.Error(ProviderError(ProviderErrorType.MALFORMED_JSON, "Provider returned malformed streaming data.")))
+                        } else {
+                            val calls = toolCallBuilders.values.map {
+                                ProviderToolCall(it.id, it.name, it.arguments.toString())
+                            }
+                            emit(
+                                ChatStreamEvent.Completed(
+                                    fullText = textAccum.toString(),
+                                    toolCalls = calls,
+                                    usage = lastUsage,
+                                    finishReason = finishReason
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -370,7 +376,26 @@ class OpenAiCompatibleAdapter(
                 request.messages.forEach { msg ->
                     add(buildJsonObject {
                         put("role", msg.role)
-                        put("content", msg.content)
+                        if (msg.attachments.isEmpty()) {
+                            put("content", msg.content)
+                        } else {
+                            put("content", buildJsonArray {
+                                if (msg.content.isNotBlank()) {
+                                    add(buildJsonObject {
+                                        put("type", "text")
+                                        put("text", msg.content)
+                                    })
+                                }
+                                msg.attachments.forEach { att ->
+                                    add(buildJsonObject {
+                                        put("type", "image_url")
+                                        put("image_url", buildJsonObject {
+                                            put("url", "data:${att.mimeType};base64,${att.base64Data}")
+                                        })
+                                    })
+                                }
+                            })
+                        }
                         msg.toolCallId?.let { put("tool_call_id", it) }
                     })
                 }
@@ -405,7 +430,24 @@ class OpenAiCompatibleAdapter(
                 request.messages.forEach { msg ->
                     add(buildJsonObject {
                         put("role", if (msg.role == "tool") "user" else msg.role)
-                        put("content", msg.content)
+                        if (msg.attachments.isEmpty()) {
+                            put("content", msg.content)
+                        } else {
+                            put("content", buildJsonArray {
+                                if (msg.content.isNotBlank()) {
+                                    add(buildJsonObject {
+                                        put("type", "input_text")
+                                        put("text", msg.content)
+                                    })
+                                }
+                                msg.attachments.forEach { att ->
+                                    add(buildJsonObject {
+                                        put("type", "input_image")
+                                        put("image_url", "data:${att.mimeType};base64,${att.base64Data}")
+                                    })
+                                }
+                            })
+                        }
                     })
                 }
             })
@@ -495,13 +537,16 @@ class OpenAiCompatibleAdapter(
     private fun parseChatCompletionsSse(
         providerId: String,
         modelId: String,
-        data: String,
+        root: JsonObject,
         textAccum: StringBuilder,
         toolCalls: MutableMap<Int, MutableToolCall>
     ): List<ChatStreamEvent> {
         val events = mutableListOf<ChatStreamEvent>()
-        val root = runCatching { json.decodeFromString(JsonObject.serializer(), data) }.getOrNull()
-            ?: return emptyList()
+        (root["error"] as? JsonObject)?.let { errObj ->
+            val msg = errObj["message"]?.jsonPrimitive?.contentOrNull ?: "Provider streaming error"
+            events.add(ChatStreamEvent.Error(ProviderError(ProviderErrorType.SERVER_ERROR, msg)))
+            return events
+        }
 
         (root["usage"] as? JsonObject)?.let { u ->
             parseOpenAiUsage(u, providerId, modelId)?.let { events.add(ChatStreamEvent.Usage(it)) }
@@ -536,14 +581,17 @@ class OpenAiCompatibleAdapter(
         providerId: String,
         modelId: String,
         eventName: String?,
-        data: String,
+        root: JsonObject,
         textAccum: StringBuilder,
         toolCalls: MutableMap<Int, MutableToolCall>
     ): List<ChatStreamEvent> {
-        val root = runCatching { json.decodeFromString(JsonObject.serializer(), data) }.getOrNull()
-            ?: return emptyList()
         val type = eventName ?: root["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val events = mutableListOf<ChatStreamEvent>()
+        (root["error"] as? JsonObject)?.let { errObj ->
+            val msg = errObj["message"]?.jsonPrimitive?.contentOrNull ?: "Responses streaming error"
+            events.add(ChatStreamEvent.Error(ProviderError(ProviderErrorType.SERVER_ERROR, msg)))
+            return events
+        }
         when (type) {
             "response.output_text.delta" -> {
                 root["delta"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { chunk ->

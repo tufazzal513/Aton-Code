@@ -1,8 +1,14 @@
 package com.atoncode.app.feature.chat
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.atoncode.app.core.ai.ChatImageAttachment
+import com.atoncode.app.core.ai.ChatImageAttachmentHelper
+import com.atoncode.app.core.ai.ImageSupportAssessment
+import com.atoncode.app.core.ai.ProviderAdapterRegistry
 import com.atoncode.app.core.ai.TokenUsage
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.CustomCommandEntity
@@ -15,7 +21,9 @@ import com.atoncode.app.data.preferences.UserPreferencesRepository
 import com.atoncode.app.data.repository.AtonRepository
 import com.atoncode.app.data.repository.SessionStreamUpdate
 import com.atoncode.app.domain.model.AgentMode
+import com.atoncode.app.domain.model.ContextStrategy
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,25 +41,44 @@ data class SessionDetailUiState(
     val models: List<ModelEntity> = emptyList(),
     val commands: List<CustomCommandEntity> = emptyList(),
     val isStreaming: Boolean = false,
+    val streamingMessageId: String? = null,
     val streamingText: String = "",
+    val streamingReasoning: String = "",
     val fallbackNotice: String? = null,
-    val liveUsage: TokenUsage? = null
+    val liveUsage: TokenUsage? = null,
+    val pendingAttachments: List<ChatImageAttachment> = emptyList(),
+    val attachmentWarning: String? = null,
+    val imageSupport: ImageSupportAssessment = ImageSupportAssessment(false, "Checking model capabilities…"),
+    val contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+    val contextLimit: Int = 24,
+    val knownContextWindow: Int? = null,
+    val activeContextNotice: String? = null,
+    val isSummarizing: Boolean = false,
+    val snackbarEvent: String? = null
 )
 
 private data class StreamingRuntimeState(
     val isStreaming: Boolean = false,
+    val streamingMessageId: String? = null,
     val streamingText: String = "",
+    val streamingReasoning: String = "",
     val fallbackNotice: String? = null,
-    val liveUsage: TokenUsage? = null
+    val liveUsage: TokenUsage? = null,
+    val pendingAttachments: List<ChatImageAttachment> = emptyList(),
+    val attachmentWarning: String? = null,
+    val activeContextNotice: String? = null,
+    val isSummarizing: Boolean = false,
+    val snackbarEvent: String? = null
 )
 
 class SessionDetailViewModel(
     private val sessionId: String,
     private val repository: AtonRepository,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val adapterRegistry: ProviderAdapterRegistry = ProviderAdapterRegistry()
 ) : ViewModel() {
 
-    private val streamingState = MutableStateFlow(StreamingRuntimeState())
+    private val runtimeState = MutableStateFlow(StreamingRuntimeState())
     private var activeStreamJob: Job? = null
 
     private val sessionBundle = combine(
@@ -66,18 +93,35 @@ class SessionDetailViewModel(
         repository.providers,
         repository.allApiKeys,
         repository.allModels,
-        repository.customCommands
-    ) { providers, keys, models, commands ->
-        ConfigBundle(providers, keys, models, commands.filter { it.isEnabled })
+        repository.customCommands,
+        preferencesRepository.preferencesFlow
+    ) { providers, keys, models, commands, prefs ->
+        ConfigBundle(providers, keys, models, commands.filter { it.isEnabled }, prefs.contextStrategy, prefs.contextCompactionLimit)
     }
 
     val uiState: StateFlow<SessionDetailUiState> = combine(
         sessionBundle,
         configBundle,
-        streamingState
+        runtimeState
     ) { sessTriple, cfg, stream ->
+        val session = sessTriple.first
+        val activeProvider = cfg.providers.firstOrNull { it.id == session?.providerId }
+        val resolvedModelId = session?.modelId?.ifBlank {
+            activeProvider?.customModelId?.ifBlank { activeProvider.defaultModelId }.orEmpty()
+        }.orEmpty()
+        val modelEntity = cfg.models.firstOrNull {
+            it.providerId == activeProvider?.id && it.modelId == resolvedModelId
+        }
+        val adapterCaps = activeProvider?.let { adapterRegistry.adapterFor(it)?.capabilities(it) }
+        val imageSupport = ChatImageAttachmentHelper.assessImageSupport(
+            provider = activeProvider,
+            model = modelEntity,
+            modelId = resolvedModelId,
+            adapterCapabilities = adapterCaps
+        )
+
         SessionDetailUiState(
-            session = sessTriple.first,
+            session = session,
             messages = sessTriple.second,
             toolExecutions = sessTriple.third,
             providers = cfg.providers,
@@ -85,9 +129,20 @@ class SessionDetailViewModel(
             models = cfg.models,
             commands = cfg.commands,
             isStreaming = stream.isStreaming,
+            streamingMessageId = stream.streamingMessageId,
             streamingText = stream.streamingText,
+            streamingReasoning = stream.streamingReasoning,
             fallbackNotice = stream.fallbackNotice,
-            liveUsage = stream.liveUsage
+            liveUsage = stream.liveUsage,
+            pendingAttachments = stream.pendingAttachments,
+            attachmentWarning = stream.attachmentWarning,
+            imageSupport = imageSupport,
+            contextStrategy = cfg.contextStrategy,
+            contextLimit = cfg.contextLimit,
+            knownContextWindow = modelEntity?.contextWindow,
+            activeContextNotice = stream.activeContextNotice,
+            isSummarizing = stream.isSummarizing,
+            snackbarEvent = stream.snackbarEvent
         )
     }.stateIn(
         scope = viewModelScope,
@@ -99,55 +154,210 @@ class SessionDetailViewModel(
         val providers: List<ProviderEntity>,
         val keys: List<ApiKeyMetadataEntity>,
         val models: List<ModelEntity>,
-        val commands: List<CustomCommandEntity>
+        val commands: List<CustomCommandEntity>,
+        val contextStrategy: ContextStrategy,
+        val contextLimit: Int
     )
 
     fun sendPrompt(promptText: String) {
         val trimmed = promptText.trim()
-        if (trimmed.isEmpty() || streamingState.value.isStreaming) return
-        activeStreamJob?.cancel()
-        activeStreamJob = viewModelScope.launch {
-            val autoFallback = preferencesRepository.preferencesFlow.first().autoKeyFallback
-            streamingState.value = StreamingRuntimeState(isStreaming = true, streamingText = "", fallbackNotice = null, liveUsage = null)
+        val attachments = runtimeState.value.pendingAttachments
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || runtimeState.value.isStreaming) return
+
+        // Block attaching/sending images on text-only models upfront with clear explanation
+        val currentImageSupport = uiState.value.imageSupport
+        if (attachments.isNotEmpty() && !currentImageSupport.isSupported) {
+            runtimeState.value = runtimeState.value.copy(attachmentWarning = currentImageSupport.reason)
+            return
+        }
+
+        val effectivePrompt = trimmed.ifBlank { "Analyze the attached image." }
+        runtimeState.value = runtimeState.value.copy(pendingAttachments = emptyList(), attachmentWarning = null)
+        launchStream { prefs ->
             repository.streamSessionReply(
                 sessionId = sessionId,
-                content = trimmed,
-                autoFallbackEnabled = autoFallback
-            ).collect { update ->
-                when (update) {
-                    is SessionStreamUpdate.FallbackNotice -> {
-                        streamingState.value = streamingState.value.copy(fallbackNotice = update.message)
-                    }
-                    is SessionStreamUpdate.StreamingText -> {
-                        streamingState.value = streamingState.value.copy(streamingText = update.partialText)
-                    }
-                    is SessionStreamUpdate.UsageReported -> {
-                        streamingState.value = streamingState.value.copy(liveUsage = update.usage)
-                    }
-                    is SessionStreamUpdate.Finished -> {
-                        streamingState.value = streamingState.value.copy(
-                            isStreaming = false,
-                            streamingText = "",
-                            liveUsage = update.usage ?: streamingState.value.liveUsage
-                        )
-                    }
-                    is SessionStreamUpdate.Failed -> {
-                        streamingState.value = streamingState.value.copy(isStreaming = false, streamingText = "")
+                content = effectivePrompt,
+                attachments = attachments,
+                autoFallbackEnabled = prefs.autoFallback,
+                maxHistoryMessages = prefs.contextLimit,
+                contextStrategy = prefs.contextStrategy
+            )
+        }
+    }
+
+    fun regenerateLastResponse() {
+        if (runtimeState.value.isStreaming) return
+        launchStream { prefs ->
+            repository.regenerateLastResponse(
+                sessionId = sessionId,
+                autoFallbackEnabled = prefs.autoFallback,
+                maxHistoryMessages = prefs.contextLimit,
+                contextStrategy = prefs.contextStrategy
+            )
+        }
+    }
+
+    fun retryMessage(failedMessageId: String) {
+        if (runtimeState.value.isStreaming) return
+        launchStream { prefs ->
+            repository.retryFailedMessage(
+                sessionId = sessionId,
+                failedMessageId = failedMessageId,
+                autoFallbackEnabled = prefs.autoFallback,
+                maxHistoryMessages = prefs.contextLimit,
+                contextStrategy = prefs.contextStrategy
+            )
+        }
+    }
+
+    fun deleteMessage(messageId: String) {
+        if (runtimeState.value.isStreaming) return
+        viewModelScope.launch {
+            repository.deleteMessage(sessionId, messageId)
+            runtimeState.value = runtimeState.value.copy(snackbarEvent = "Message deleted")
+        }
+    }
+
+    private data class StreamPrefs(
+        val autoFallback: Boolean,
+        val contextLimit: Int,
+        val contextStrategy: ContextStrategy
+    )
+
+    private fun launchStream(flowFactory: (StreamPrefs) -> Flow<SessionStreamUpdate>) {
+        activeStreamJob?.cancel()
+        activeStreamJob = viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            runtimeState.value = runtimeState.value.copy(
+                isStreaming = true,
+                streamingMessageId = null,
+                streamingText = "",
+                streamingReasoning = "",
+                fallbackNotice = null,
+                liveUsage = null
+            )
+            try {
+                flowFactory(
+                    StreamPrefs(
+                        autoFallback = prefs.autoKeyFallback,
+                        contextLimit = prefs.contextCompactionLimit,
+                        contextStrategy = prefs.contextStrategy
+                    )
+                ).collect { update ->
+                    when (update) {
+                        is SessionStreamUpdate.FallbackNotice -> {
+                            runtimeState.value = runtimeState.value.copy(fallbackNotice = update.message)
+                        }
+                        is SessionStreamUpdate.ContextPrepared -> {
+                            val note = if (update.omittedCount > 0) {
+                                "Context: ${update.includedCount} recent messages sent (${update.omittedCount} older preserved in history)"
+                            } else {
+                                null
+                            }
+                            runtimeState.value = runtimeState.value.copy(activeContextNotice = note)
+                        }
+                        is SessionStreamUpdate.StreamingText -> {
+                            runtimeState.value = runtimeState.value.copy(
+                                streamingMessageId = update.assistantMessageId.ifBlank { runtimeState.value.streamingMessageId },
+                                streamingText = update.partialText,
+                                streamingReasoning = update.reasoningText
+                            )
+                        }
+                        is SessionStreamUpdate.UsageReported -> {
+                            runtimeState.value = runtimeState.value.copy(liveUsage = update.usage)
+                        }
+                        is SessionStreamUpdate.Finished -> {
+                            runtimeState.value = runtimeState.value.copy(
+                                isStreaming = false,
+                                streamingMessageId = null,
+                                streamingText = "",
+                                streamingReasoning = "",
+                                liveUsage = update.usage ?: runtimeState.value.liveUsage
+                            )
+                        }
+                        is SessionStreamUpdate.Failed -> {
+                            runtimeState.value = runtimeState.value.copy(
+                                isStreaming = false,
+                                streamingMessageId = null,
+                                streamingText = "",
+                                streamingReasoning = ""
+                            )
+                        }
                     }
                 }
+            } finally {
+                runtimeState.value = runtimeState.value.copy(
+                    isStreaming = false,
+                    streamingMessageId = null,
+                    streamingText = "",
+                    streamingReasoning = ""
+                )
             }
-            streamingState.value = streamingState.value.copy(isStreaming = false, streamingText = "")
         }
     }
 
     fun stopStreaming() {
         activeStreamJob?.cancel()
         activeStreamJob = null
-        streamingState.value = streamingState.value.copy(isStreaming = false, streamingText = "")
+        runtimeState.value = runtimeState.value.copy(
+            isStreaming = false,
+            streamingMessageId = null,
+            streamingText = "",
+            streamingReasoning = ""
+        )
+    }
+
+    fun attachImageFromUri(context: Context, uri: Uri) {
+        val currentAttachments = runtimeState.value.pendingAttachments
+        if (currentAttachments.size >= ChatImageAttachmentHelper.MAX_IMAGES_PER_MESSAGE) {
+            runtimeState.value = runtimeState.value.copy(
+                attachmentWarning = "Up to ${ChatImageAttachmentHelper.MAX_IMAGES_PER_MESSAGE} images can be attached per message."
+            )
+            return
+        }
+        viewModelScope.launch {
+            ChatImageAttachmentHelper.loadFromUri(context, uri).fold(
+                onSuccess = { att ->
+                    val support = uiState.value.imageSupport
+                    val warning = if (!support.isSupported) support.reason else null
+                    runtimeState.value = runtimeState.value.copy(
+                        pendingAttachments = runtimeState.value.pendingAttachments + att,
+                        attachmentWarning = warning
+                    )
+                },
+                onFailure = { err ->
+                    runtimeState.value = runtimeState.value.copy(
+                        attachmentWarning = err.message ?: "Unable to attach image."
+                    )
+                }
+            )
+        }
+    }
+
+    fun removeAttachment(attachmentId: String) {
+        runtimeState.value = runtimeState.value.copy(
+            pendingAttachments = runtimeState.value.pendingAttachments.filterNot { it.id == attachmentId }
+        )
+    }
+
+    fun showUnsupportedImageNotice() {
+        runtimeState.value = runtimeState.value.copy(attachmentWarning = uiState.value.imageSupport.reason)
+    }
+
+    fun dismissAttachmentWarning() {
+        runtimeState.value = runtimeState.value.copy(attachmentWarning = null)
     }
 
     fun dismissFallbackNotice() {
-        streamingState.value = streamingState.value.copy(fallbackNotice = null)
+        runtimeState.value = runtimeState.value.copy(fallbackNotice = null)
+    }
+
+    fun postFeedback(message: String) {
+        runtimeState.value = runtimeState.value.copy(snackbarEvent = message)
+    }
+
+    fun consumeSnackbar() {
+        runtimeState.value = runtimeState.value.copy(snackbarEvent = null)
     }
 
     fun setAgentMode(mode: AgentMode) {
@@ -159,6 +369,43 @@ class SessionDetailViewModel(
     fun setProviderAndModel(providerId: String, modelId: String, preferredApiKeyId: String? = null) {
         viewModelScope.launch {
             repository.updateSessionProviderModel(sessionId, providerId, modelId, preferredApiKeyId)
+            runtimeState.value = runtimeState.value.copy(
+                attachmentWarning = null,
+                snackbarEvent = "Switched to $providerId ($modelId)"
+            )
+        }
+    }
+
+    fun setContextStrategy(strategy: ContextStrategy) {
+        viewModelScope.launch {
+            preferencesRepository.setContextStrategy(strategy)
+        }
+    }
+
+    fun setContextLimit(limit: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setContextCompactionLimit(limit)
+        }
+    }
+
+    fun summarizeOlderContext() {
+        if (runtimeState.value.isSummarizing || runtimeState.value.isStreaming) return
+        viewModelScope.launch {
+            runtimeState.value = runtimeState.value.copy(isSummarizing = true)
+            repository.summarizeOlderContext(sessionId).fold(
+                onSuccess = {
+                    runtimeState.value = runtimeState.value.copy(
+                        isSummarizing = false,
+                        snackbarEvent = "Added AI context summary while preserving history."
+                    )
+                },
+                onFailure = { err ->
+                    runtimeState.value = runtimeState.value.copy(
+                        isSummarizing = false,
+                        snackbarEvent = err.message ?: "Unable to summarize context."
+                    )
+                }
+            )
         }
     }
 
