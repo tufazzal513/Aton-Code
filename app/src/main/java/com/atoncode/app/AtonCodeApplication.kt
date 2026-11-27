@@ -1,0 +1,36 @@
+package com.atoncode.app
+
+import android.app.Application
+import com.atoncode.app.core.database.AtonDatabase
+import com.atoncode.app.core.files.ProjectFileManager
+import com.atoncode.app.core.security.SecureKeyStore
+import com.atoncode.app.data.preferences.UserPreferencesRepository
+import com.atoncode.app.data.repository.AtonRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class AppContainer(application: Application) {
+    val database: AtonDatabase = AtonDatabase.getInstance(application)
+    val secureKeyStore: SecureKeyStore = SecureKeyStore()
+    val projectFileManager: ProjectFileManager = ProjectFileManager(application)
+    val preferencesRepository: UserPreferencesRepository = UserPreferencesRepository(application)
+    val repository: AtonRepository = AtonRepository(database, secureKeyStore, projectFileManager)
+}
+
+class AtonCodeApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+        // Ensure default providers, commands, and global permission rules are seeded even on pre-existing DBs
+        appScope.launch {
+            AtonDatabase.seedDefaults(container.database)
+        }
+    }
+}

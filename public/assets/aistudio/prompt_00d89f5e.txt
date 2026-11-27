@@ -1,0 +1,1189 @@
+ATON CODE — COMPLETE NATIVE ANDROID APPLICATION DEVELOPMENT
+
+ROLE
+
+Act as a senior Android engineer, Kotlin architect, AI agent developer, security engineer, and professional mobile UI/UX designer.
+
+Your task is to develop a complete, functional, production-ready native Android application named ATON CODE.
+
+The application is inspired by the feature set and mobile interface of Clozed Code.
+
+I have provided reference screenshots of Clozed Code. Study these screenshots carefully and use them as the primary visual and functional reference for the application.
+
+Do not copy its branding, logo, proprietary assets, or source code. Create original ATON CODE branding while reproducing the same general type of functionality and user experience.
+
+IMPORTANT: This must be a real native Android application, not a website, WebView application, React application, Flutter application, or HTML prototype.
+
+The application must be developed using Kotlin and Jetpack Compose.
+
+---
+
+1. APPLICATION IDENTITY
+
+Application name: ATON CODE
+
+Application description:
+A powerful AI coding agent that allows users to create, manage, edit, and develop real software projects directly from their Android devices using their preferred AI models.
+
+Brand tagline:
+"Your AI. Your Code. Your Device."
+
+Application philosophy:
+
+- No mandatory account.
+- No mandatory subscription.
+- Bring Your Own API Key.
+- Direct connection to AI providers.
+- Local project file management.
+- Real AI-powered coding tools.
+- User-controlled permissions.
+- Privacy-focused architecture.
+
+Package name:
+com.atoncode.app
+
+Use ATON CODE as the application name throughout the UI.
+
+Create an original, professional application icon and splash screen.
+
+---
+
+2. MANDATORY TECHNOLOGY STACK
+
+Use:
+
+- Kotlin
+- Jetpack Compose
+- Material 3
+- Android SDK
+- Gradle Kotlin DSL
+- MVVM Architecture
+- Clean Architecture
+- Room Database
+- DataStore
+- Kotlin Coroutines and Flow
+- OkHttp
+- Kotlin Serialization
+- WorkManager
+- Android Foreground Services
+- Android Storage Access Framework
+- Android Keystore
+
+Use a modular architecture where appropriate.
+
+Suggested modules:
+
+1. app
+2. core
+3. core-ui
+4. core-database
+5. core-network
+6. data
+7. domain
+8. feature-sessions
+9. feature-projects
+10. feature-chat
+11. feature-providers
+12. feature-settings
+13. feature-terminal
+14. feature-agent
+
+Minimum Android version: API 26 where dependencies permit.
+
+Target the latest stable Android SDK.
+
+Do not introduce unnecessary dependencies.
+
+---
+
+3. DESIGN SYSTEM
+
+Recreate the overall visual language of the provided Clozed Code screenshots.
+
+The design should feel like a professional mobile developer tool.
+
+Default theme:
+Dark.
+
+Visual characteristics:
+
+- Almost-black background.
+- Dark charcoal surfaces.
+- Blue primary buttons.
+- Subtle borders.
+- Rounded cards.
+- Compact developer-oriented layouts.
+- Minimalist icons.
+- Clear typography.
+- Consistent spacing.
+- Smooth transitions.
+
+Theme settings:
+
+- System
+- Light
+- Dark
+
+Use Material 3 with custom colors.
+
+Create reusable components:
+
+- PrimaryButton
+- SecondaryButton
+- SettingsCard
+- ProviderCard
+- ModelSelector
+- PermissionDialog
+- CodeBlock
+- ToolExecutionCard
+- ChatMessage
+- ProjectCard
+- EmptyState
+- LoadingIndicator
+
+Avoid excessive decoration.
+
+All screens must work properly on small Android phones.
+
+---
+
+4. MAIN NAVIGATION
+
+Create the following main sections:
+
+1. Sessions
+2. Projects
+3. Settings
+
+Use a compact navigation system inspired by the reference screenshots.
+
+The application should open on the Sessions screen.
+
+Preserve navigation state when switching between sections.
+
+Implement proper Android back navigation.
+
+---
+
+5. SESSIONS SCREEN
+
+Create a Sessions screen matching the reference design.
+
+Requirements:
+
+- Display previous AI sessions.
+- Create a new session.
+- Search sessions.
+- Rename sessions.
+- Delete sessions.
+- Show session activity.
+- Show associated project.
+- Persist conversation history.
+
+Each session must have:
+
+- Unique ID.
+- Session title.
+- Project ID, if applicable.
+- Selected provider.
+- Selected model.
+- Agent mode.
+- Creation timestamp.
+- Last updated timestamp.
+
+When the user has no sessions, show a professional empty state.
+
+Add a floating New Session button.
+
+New Session dialog:
+
+- Create project folder.
+- Choose existing project.
+- Project name.
+- Project directory.
+- Start without project.
+- Cancel.
+- Start.
+
+The project directory must be selected through Android's Storage Access Framework.
+
+---
+
+6. NEW SESSION AND AI ONBOARDING
+
+After creating a session, show an onboarding interface inspired by the reference screenshots.
+
+Display the ATON CODE logo.
+
+Main heading:
+
+"What do you want to build today?"
+
+Subtitle:
+
+"Your AI coding agent is ready to help."
+
+Suggested prompt cards:
+
+- Explain this project.
+- Find and fix bugs.
+- Add features.
+- Review my code.
+- Build something new.
+
+Allow users to enter their own instructions.
+
+Provide an agent selection interface.
+
+Agent modes:
+
+BUILD:
+The AI can make approved changes to project files.
+
+PLAN:
+The AI analyzes the project and creates an implementation plan without modifying files.
+
+Allow users to select their preferred agent.
+
+Provide a search field if multiple agents are available.
+
+---
+
+7. PROVIDER MANAGEMENT
+
+This is one of the most important sections.
+
+Build a complete AI provider management interface based on the reference screenshots.
+
+Provider categories should include:
+
+- Anthropic
+- OpenAI
+- Google Gemini
+- OpenRouter
+- Groq
+- DeepSeek
+- Mistral
+- xAI
+- Together AI
+- Cerebras
+- Fireworks AI
+- Hugging Face
+- Perplexity
+- Ollama
+- LM Studio
+- Custom Provider
+
+Create a provider search screen.
+
+When a provider is selected, open its configuration screen.
+
+Each provider must support its appropriate API protocol.
+
+Configuration fields:
+
+- API key.
+- Provider name.
+- API base URL.
+- Default model.
+- Custom model ID.
+- Connection status.
+- Enable/disable.
+- Test connection.
+- Save.
+- Delete.
+
+Do not assume all providers use the same API format.
+
+Implement provider-specific adapters.
+
+---
+
+8. CUSTOM PROVIDER
+
+Implement a complete Custom Provider configuration interface.
+
+Fields:
+
+- Provider name.
+- API endpoint.
+- API key.
+- API protocol.
+- Model identifier.
+- Custom headers, where supported.
+
+Supported protocols:
+
+- OpenAI-compatible Chat Completions.
+- OpenAI-compatible Responses API where supported.
+- Anthropic Messages API.
+
+Allow users to configure their own endpoints.
+
+Validate endpoint formats.
+
+Provide a Test Connection button.
+
+Show understandable errors.
+
+Do not claim that a provider is supported until its adapter is implemented and tested.
+
+---
+
+9. API KEY MANAGEMENT
+
+Allow multiple API keys for each provider.
+
+Each API key should have:
+
+- Unique identifier.
+- Provider association.
+- Label.
+- Encrypted value.
+- Enabled status.
+- Connection status.
+- Usage/error state where available.
+
+Features:
+
+- Add API key.
+- Edit API key.
+- Delete API key.
+- Enable/disable.
+- Test API key.
+- Set default key.
+- Automatic fallback.
+
+Implement automatic key switching when a provider returns eligible rate-limit or quota errors.
+
+Avoid endless retries.
+
+Respect provider retry headers and limits.
+
+Never expose API keys in application logs.
+
+Store credentials securely using Android Keystore-backed encryption.
+
+---
+
+10. MODEL SELECTION
+
+Build a model selection screen inspired by the screenshots.
+
+Features:
+
+- Select provider.
+- Search model.
+- Display available models.
+- Add custom model ID.
+- Select default model.
+- Change models during a session.
+- Save model preferences.
+
+Fetch models through provider APIs when supported.
+
+Do not invent model names.
+
+Display a helpful message when model discovery is unsupported.
+
+---
+
+11. AI CHAT INTERFACE
+
+Create a full-screen AI coding chat interface.
+
+The interface must support:
+
+- User messages.
+- AI responses.
+- Streaming responses.
+- Markdown rendering.
+- Syntax-highlighted code.
+- Copy code.
+- Copy message.
+- Retry.
+- Stop generation.
+- Attach image.
+- Attach files.
+- Multiline text input.
+- Persistent conversation history.
+
+Use a modern mobile chat layout.
+
+Message input should remain accessible above the Android keyboard.
+
+Display AI tool activity as expandable cards.
+
+Example activities:
+
+- Thinking.
+- Reading file.
+- Searching project.
+- Writing file.
+- Editing file.
+- Running command.
+- Waiting for approval.
+- Completed.
+
+Show actual tool results.
+
+Never display fake tool execution events.
+
+---
+
+12. REAL AI AGENT ENGINE
+
+Implement an autonomous tool-using AI agent.
+
+This is the core engine of ATON CODE.
+
+The agent must:
+
+1. Receive the user's instruction.
+2. Identify the selected project.
+3. Understand the project context.
+4. Decide which tools are required.
+5. Request tool execution from the application.
+6. Receive real tool results.
+7. Continue the AI conversation.
+8. Verify changes where possible.
+9. Return a final summary.
+
+Implement structured tool calling.
+
+Do not rely on text-based fake tool commands.
+
+Implement an agent loop with:
+
+- Maximum iteration limit.
+- Cancellation.
+- Timeout handling.
+- Error recovery.
+- Context management.
+- Tool result handling.
+- Permission checks.
+
+Every tool must have validated input parameters and structured output.
+
+The agent must only claim successful operations after the actual operation succeeds.
+
+---
+
+13. FILE OPERATION TOOLS
+
+Implement these actual tools:
+
+read_file
+write_file
+edit_file
+delete_file
+rename_file
+list_directory
+create_directory
+search_files
+glob
+grep
+apply_patch
+
+Use the actual project directory selected by the user.
+
+Important:
+
+Android has scoped storage restrictions.
+
+Use Storage Access Framework and persisted URI permissions.
+
+Implement a safe file-access abstraction.
+
+Support project-relative paths.
+
+Prevent path traversal.
+
+Never allow an AI tool to escape the selected project directory without explicit permission.
+
+Support common source code formats:
+
+- Python
+- JavaScript
+- TypeScript
+- HTML
+- CSS
+- JSON
+- XML
+- Kotlin
+- Java
+- PHP
+- Go
+- Rust
+- C
+- C++
+- Markdown
+- YAML
+- SQL
+
+---
+
+14. PROJECT EXPLORER
+
+Build a real project explorer.
+
+Features:
+
+- Select project folder.
+- Browse folders.
+- Open files.
+- Create files.
+- Create directories.
+- Rename.
+- Delete.
+- Search.
+- Refresh.
+- Show file sizes.
+- Show file extensions.
+- Display breadcrumbs.
+
+Create a professional file browser.
+
+Allow users to switch between projects.
+
+Show project information.
+
+Never use hardcoded sample files as real project content.
+
+---
+
+15. FILE EDITOR
+
+Create a mobile-friendly code editor.
+
+Requirements:
+
+- Syntax highlighting.
+- Line numbers.
+- File tabs.
+- Search within file.
+- Find and replace.
+- Copy.
+- Paste.
+- Select all.
+- Undo.
+- Redo.
+- Save.
+- Unsaved changes indicator.
+
+Support common programming languages.
+
+Use a suitable embeddable Android code editor library if available.
+
+Do not implement a fake code editor using a simple decorative text field.
+
+If a full editor library cannot be integrated immediately, implement a functional editing component and keep the architecture ready for a better editor.
+
+---
+
+16. BUILD MODE
+
+Build Mode allows the AI to make real changes.
+
+The agent can:
+
+- Read files.
+- Search code.
+- Create files.
+- Edit files.
+- Apply patches.
+- Run approved commands.
+- Verify changes.
+
+The agent must request permission according to the permission rules.
+
+After finishing, display:
+
+- Summary.
+- Created files.
+- Modified files.
+- Deleted files.
+- Commands executed.
+- Errors.
+- Verification status.
+
+---
+
+17. PLAN MODE
+
+Plan Mode must never modify project files.
+
+It can:
+
+- Inspect project files.
+- Analyze code.
+- Search dependencies.
+- Identify bugs.
+- Create implementation plans.
+- Explain architecture.
+- Suggest changes.
+
+Display plans in a readable format.
+
+Provide an option to switch to Build Mode.
+
+Never execute modifying commands in Plan Mode.
+
+---
+
+18. TERMINAL ENGINE
+
+Implement a real Android-compatible terminal environment.
+
+Do not pretend Android provides a complete Linux shell by default.
+
+Use an appropriate bundled execution runtime or a documented compatible integration.
+
+Where feasible, provide:
+
+- Shell command execution.
+- Working directory.
+- Command output.
+- Error output.
+- Process status.
+- Process cancellation.
+- Command history.
+- Copy output.
+
+Clearly communicate unsupported commands.
+
+Do not execute dangerous commands silently.
+
+Do not execute arbitrary commands outside the permission system.
+
+Do not assume Termux is installed.
+
+Design the terminal layer so that a compatible runtime can be integrated without rewriting the agent engine.
+
+---
+
+19. PERMISSION SYSTEM
+
+Implement a complete permission management system.
+
+Permission categories:
+
+- Read project files.
+- Write project files.
+- Delete files.
+- Execute commands.
+- Access external files.
+- Network requests.
+- MCP tool execution.
+
+Permission dialog:
+
+- Allow once.
+- Always allow.
+- Deny.
+
+Implement global permission rules and project-level permission rules.
+
+Allow users to edit and remove rules.
+
+Build a permission management screen inspired by the reference screenshots.
+
+Dangerous operations must never bypass the permission system.
+
+---
+
+20. FILE HISTORY AND UNDO
+
+Implement reliable file change tracking.
+
+Before a file is modified, save its previous state.
+
+Track:
+
+- File path.
+- Previous contents.
+- New contents.
+- Operation type.
+- Session ID.
+- Timestamp.
+
+Features:
+
+- Undo last operation.
+- Restore previous version.
+- View changes.
+- View modified files.
+- Restore deleted files where backup exists.
+
+Make undo safe and reversible.
+
+---
+
+21. MCP SERVER
+
+Implement Model Context Protocol support.
+
+Create an MCP management interface matching the reference design.
+
+Features:
+
+- Add MCP server.
+- Server name.
+- Server endpoint.
+- Transport configuration.
+- Authentication.
+- Connect.
+- Disconnect.
+- Enable/disable.
+- Delete.
+- Discover tools.
+- Display tool descriptions.
+- Execute approved tools.
+
+Support MCP transports compatible with Android networking.
+
+Do not claim support for stdio-based servers unless an actual process runtime is available.
+
+MCP tool execution must pass through the permission system.
+
+---
+
+22. CUSTOM COMMANDS
+
+Create a Custom Commands management screen.
+
+Users can create custom slash commands.
+
+Each command includes:
+
+- Command name.
+- Description.
+- Prompt instructions.
+- Enabled status.
+
+Example:
+
+/fix
+/explain
+/refactor
+/review
+/test
+/build
+/debug
+
+Allow adding, editing, deleting, and executing commands.
+
+Commands should work inside AI chat.
+
+---
+
+23. SKILLS MANAGEMENT
+
+Build a Skills management system.
+
+Allow users to create reusable AI instructions.
+
+Each skill should have:
+
+- Skill name.
+- Description.
+- Instructions.
+- Enabled status.
+
+Allow users to edit and delete skills.
+
+Load enabled skills into the AI agent context when appropriate.
+
+Do not silently load disabled skills.
+
+---
+
+24. BACKGROUND OPERATION
+
+Support long-running AI coding tasks where Android permits.
+
+Features:
+
+- Foreground service.
+- Persistent notification.
+- Continue supported tasks when screen is off.
+- Stop task from notification.
+- Save task state.
+- Recover interrupted tasks where possible.
+
+Respect Android background execution restrictions.
+
+Do not promise unlimited background processing.
+
+---
+
+25. SETTINGS SCREEN
+
+Create a long, scrollable Settings screen matching the supplied screenshots.
+
+Organize settings into the following sections:
+
+PROVIDERS & API KEYS
+
+- Provider list.
+- Add provider.
+- Custom provider.
+- API key management.
+- Automatic key fallback.
+
+MODEL SETTINGS
+
+- Model selection.
+- Default model.
+- Model preferences.
+
+AGENT SETTINGS
+
+- Default mode.
+- Build/Plan.
+- Reasoning effort.
+- Maximum iterations.
+- Context management.
+
+BACKGROUND WORK
+
+- Enable/disable.
+- Notification settings.
+- Battery optimization guidance.
+
+WEB SEARCH
+
+- Enable/disable.
+- Search provider.
+- API configuration.
+
+MCP SERVERS
+
+- Server management.
+
+PERMISSIONS
+
+- Global rules.
+- Project rules.
+
+CUSTOM COMMANDS
+
+- Command management.
+
+SKILLS
+
+- Skills management.
+
+APPEARANCE
+
+- System.
+- Light.
+- Dark.
+
+CONNECTIONS
+
+- Local model server.
+- Ollama.
+- LM Studio.
+
+DATA MANAGEMENT
+
+- Export.
+- Import.
+- Clear history.
+- Backup.
+
+ABOUT
+
+- Application version.
+- Privacy policy.
+- Open-source licenses.
+- Developer information.
+
+All settings must be functional.
+
+---
+
+26. LOCAL MODEL CONNECTIONS
+
+Support connections to:
+
+- Ollama.
+- LM Studio.
+- Compatible local model servers.
+
+Allow users to enter:
+
+- Server URL.
+- Port.
+- Model ID.
+
+Test the connection.
+
+Show available models when supported.
+
+Explain that the phone and model server must have network connectivity.
+
+Do not claim that a model runs locally on the phone unless actual on-device inference is implemented.
+
+---
+
+27. WEB SEARCH
+
+Provide configurable web search support.
+
+Allow users to configure an external search provider.
+
+Implement:
+
+- Search query.
+- Search result extraction.
+- Webpage fetching.
+- Readable page content.
+- Tool output.
+
+Do not invent web search results.
+
+Display an understandable configuration message if no search provider is configured.
+
+---
+
+28. DATABASE
+
+Use Room for persistent application data.
+
+Create entities for:
+
+- SessionEntity
+- MessageEntity
+- ProjectEntity
+- ProviderEntity
+- ApiKeyEntity
+- ModelEntity
+- ToolExecutionEntity
+- FileChangeEntity
+- PermissionRuleEntity
+- McpServerEntity
+- CustomCommandEntity
+- SkillEntity
+
+Use DataStore for general preferences.
+
+Use encrypted storage for credentials.
+
+Implement database migrations.
+
+Do not lose existing data during application updates.
+
+---
+
+29. SECURITY AND PRIVACY
+
+Security is mandatory.
+
+Requirements:
+
+- No mandatory login.
+- No application-owned AI proxy.
+- No hidden upload of project files.
+- Secure API key storage.
+- User-controlled permissions.
+- Safe file operations.
+- Safe command execution.
+- Secure network connections.
+- No sensitive information in logs.
+
+AI requests should be sent directly from the device to the configured AI provider.
+
+Explain that the selected AI provider may receive the prompts, project context, or file contents that the user chooses to send.
+
+---
+
+30. ERROR HANDLING
+
+Implement proper error handling for:
+
+- Invalid API keys.
+- Rate limits.
+- Insufficient quota.
+- Network errors.
+- Invalid models.
+- Provider downtime.
+- File access errors.
+- Unsupported file types.
+- Terminal errors.
+- MCP connection errors.
+- Permission denial.
+- Context length limits.
+
+Display clear messages.
+
+Never crash because of an ordinary API failure.
+
+---
+
+31. TESTING
+
+Write tests for:
+
+- Provider adapters.
+- API key encryption.
+- Session persistence.
+- File operations.
+- Path validation.
+- Permission rules.
+- Agent tool execution.
+- Build/Plan restrictions.
+- Undo.
+- Database operations.
+
+Perform integration tests where possible.
+
+Verify that the application compiles.
+
+---
+
+32. IMPLEMENTATION PHASES
+
+Do not attempt to generate the entire application in one incomplete response.
+
+Develop the real project incrementally.
+
+PHASE 1 — FOUNDATION
+
+- Android project setup.
+- Kotlin configuration.
+- Gradle setup.
+- App icon.
+- Splash screen.
+- Theme.
+- Navigation.
+- Sessions screen.
+- Projects screen.
+- Settings screen.
+
+PHASE 2 — PROJECT SYSTEM
+
+- Folder selection.
+- Project management.
+- File explorer.
+- File reader.
+- File editor.
+- File operations.
+
+PHASE 3 — AI PROVIDERS
+
+- Provider architecture.
+- Provider integrations.
+- Custom provider.
+- API key storage.
+- Multiple API keys.
+- Model selection.
+- Connection testing.
+
+PHASE 4 — AI CHAT
+
+- Chat interface.
+- Streaming.
+- Message history.
+- Image attachment.
+- Markdown.
+- Code blocks.
+
+PHASE 5 — AGENT ENGINE
+
+- Tool calling.
+- File tools.
+- Agent loop.
+- Build Mode.
+- Plan Mode.
+- Context management.
+
+PHASE 6 — ADVANCED TOOLS
+
+- Terminal.
+- Permissions.
+- Undo.
+- File history.
+- Background service.
+
+PHASE 7 — EXTENSIONS
+
+- MCP.
+- Custom commands.
+- Skills.
+- Web search.
+- Local model connections.
+
+PHASE 8 — FINALIZATION
+
+- Testing.
+- Bug fixes.
+- Performance.
+- Security.
+- Release APK.
+- Release AAB.
+
+---
+
+33. STRICT DEVELOPMENT RULES
+
+1. Build native Kotlin Android code only.
+2. Never generate a React or web-based replacement.
+3. Never use fake AI responses.
+4. Never use fake project files.
+5. Never create nonfunctional buttons.
+6. Never simulate successful file operations.
+7. Never hardcode API keys.
+8. Never bypass permissions.
+9. Never claim unsupported Android features work.
+10. Preserve all previously implemented functionality.
+11. Use real Android APIs.
+12. Write maintainable, modular source code.
+13. Fix compilation errors before moving forward.
+14. Do not remove working features to simplify development.
+15. Provide complete source files, not incomplete snippets.
+
+If a feature cannot be implemented due to an Android platform restriction, explain the restriction and implement the best legitimate alternative.
+
+---
+
+34. HOW TO RESPOND DURING DEVELOPMENT
+
+Start with PHASE 1.
+
+First inspect the available development environment and determine whether it can create and compile a native Android Gradle project.
+
+Then:
+
+1. Create the project structure.
+2. Configure Gradle.
+3. Create the Kotlin source files.
+4. Implement the ATON CODE design system.
+5. Implement navigation.
+6. Implement the Sessions screen.
+7. Implement the Projects screen.
+8. Implement the Settings screen.
+
+After completing each phase, provide:
+
+- Implemented features.
+- Created files.
+- Modified files.
+- Remaining work.
+- Build status.
+- Known limitations.
+
+Do not stop after describing the architecture.
+
+Write the actual source code.
+
+If the environment cannot compile Android APKs, still produce the complete Gradle-based Android source project and provide precise Android Studio build instructions.
+
+FINAL GOAL:
+
+Deliver ATON CODE as a professional, fully functional native Android AI coding agent.
+
+The application should allow a developer to open a real project on their phone, connect their own AI model, communicate with an autonomous coding agent, edit actual source files, execute supported commands, and manage the complete coding workflow from Android.
+
+BEGIN PHASE 1 NOW.
