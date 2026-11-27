@@ -23,15 +23,15 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.ui.components.AtonLogoMark
 import com.atoncode.app.core.ui.components.ChatMessage
 import com.atoncode.app.core.ui.components.ModelSelector
@@ -75,6 +76,7 @@ fun SessionDetailScreen(
     viewModel: SessionDetailViewModel,
     onBack: () -> Unit,
     onOpenProviders: () -> Unit,
+    onOpenModels: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -118,8 +120,14 @@ fun SessionDetailScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val subtitle = buildString {
+                            append(session?.projectName ?: "No project linked")
+                            if (session != null && session.totalTokensUsed > 0) {
+                                append(" · ${session.totalTokensUsed} tok")
+                            }
+                        }
                         Text(
-                            text = session?.projectName ?: "No project linked",
+                            text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -168,6 +176,59 @@ fun SessionDetailScreen(
                     .imePadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
+                uiState.fallbackNotice?.let { notice ->
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = LocalAtonColors.current.warningContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.SwapHoriz,
+                                contentDescription = null,
+                                tint = LocalAtonColors.current.warning,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAtonColors.current.warning,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = viewModel::dismissFallbackNotice,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss fallback notice",
+                                    tint = LocalAtonColors.current.warning,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (session != null && (session.lastInputTokens > 0 || session.lastOutputTokens > 0 || session.totalTokensUsed > 0)) {
+                    Text(
+                        text = "Last turn: ${session.lastInputTokens} in / ${session.lastOutputTokens} out · Session total: ${session.totalTokensUsed} tokens",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .testTag("session_token_usage_text")
+                    )
+                }
+
                 if (inputText.startsWith("/") && uiState.commands.isNotEmpty()) {
                     val matches = uiState.commands.filter {
                         it.name.contains(inputText.trim(), ignoreCase = true)
@@ -226,7 +287,7 @@ fun SessionDetailScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("API Keys", style = MaterialTheme.typography.labelMedium)
+                        Text("Providers", style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
@@ -245,31 +306,51 @@ fun SessionDetailScreen(
                             .testTag("chat_prompt_input")
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable(enabled = inputText.isNotBlank()) {
-                                viewModel.sendPrompt(inputText)
-                                inputText = ""
+                    if (uiState.isStreaming) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { viewModel.stopStreaming() }
+                                .testTag("chat_stop_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = "Stop streaming",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
                             }
-                            .testTag("chat_send_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send prompt",
-                                tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable(enabled = inputText.isNotBlank()) {
+                                    viewModel.sendPrompt(inputText)
+                                    inputText = ""
+                                }
+                                .testTag("chat_send_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send prompt",
+                                    tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     ) { innerPadding ->
-        if (uiState.messages.isEmpty()) {
+        if (uiState.messages.isEmpty() && !uiState.isStreaming) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -349,10 +430,25 @@ fun SessionDetailScreen(
                     if (msg.isError) {
                         Spacer(modifier = Modifier.height(6.dp))
                         SecondaryButton(
-                            text = "Configure Provider API Key",
+                            text = "Configure Provider & API Keys",
                             onClick = onOpenProviders,
                             testTag = "configure_provider_from_error"
                         )
+                    }
+                }
+                if (uiState.isStreaming) {
+                    item(key = "streaming_live_bubble") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            ChatMessage(
+                                message = MessageEntity(
+                                    id = "streaming_live",
+                                    sessionId = session?.id.orEmpty(),
+                                    role = "assistant",
+                                    content = uiState.streamingText.ifBlank { "Connecting to $providerName…" }
+                                )
+                            )
+                        }
                     }
                 }
                 items(uiState.toolExecutions, key = { it.id }) { exec ->
@@ -363,134 +459,24 @@ fun SessionDetailScreen(
     }
 
     if (showAgentSheet) {
-        var agentSearch by remember { mutableStateOf("") }
-        val filteredModes = AgentMode.entries.filter {
-            agentSearch.isBlank() ||
-                it.label.contains(agentSearch, ignoreCase = true) ||
-                it.description.contains(agentSearch, ignoreCase = true)
-        }
-        AlertDialog(
-            onDismissRequest = { showAgentSheet = false },
-            title = { Text("Select Agent Mode") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = agentSearch,
-                        onValueChange = { agentSearch = it },
-                        placeholder = { Text("Filter agents…") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    filteredModes.forEach { mode ->
-                        val selected = mode == currentMode
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.setAgentMode(mode)
-                                    showAgentSheet = false
-                                },
-                            shape = MaterialTheme.shapes.medium,
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) MaterialTheme.colorScheme.primary else LocalAtonColors.current.subtleBorder
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (mode == AgentMode.PLAN) Icons.Rounded.Description else Icons.Rounded.Code,
-                                    contentDescription = null,
-                                    tint = if (mode == AgentMode.PLAN) LocalAtonColors.current.planAccent else MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(mode.label, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        mode.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAgentSheet = false }) { Text("Close") }
-            }
+        AgentModePickerDialog(
+            currentMode = currentMode,
+            onSelectMode = viewModel::setAgentMode,
+            onDismiss = { showAgentSheet = false }
         )
     }
 
     if (showModelPicker) {
-        var customModelInput by remember { mutableStateOf(session?.modelId.orEmpty()) }
-        var selectedProviderId by remember { mutableStateOf(session?.providerId ?: "anthropic") }
-
-        AlertDialog(
-            onDismissRequest = { showModelPicker = false },
-            title = { Text("Provider & Model") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(uiState.providers, key = { it.id }) { p ->
-                            val isSelected = p.id == selectedProviderId
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedProviderId = p.id
-                                        if (p.defaultModelId.isNotBlank()) {
-                                            customModelInput = p.defaultModelId
-                                        }
-                                    },
-                                shape = MaterialTheme.shapes.small,
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(p.name, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        p.connectionStatus,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = customModelInput,
-                        onValueChange = { customModelInput = it },
-                        label = { Text("Model ID") },
-                        placeholder = { Text("Enter exact provider model ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showModelPicker = false }) { Text("Cancel") }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.setProviderAndModel(selectedProviderId, customModelInput.trim())
-                        showModelPicker = false
-                    }
-                ) { Text("Apply") }
-            }
+        ProviderModelPickerDialog(
+            providers = uiState.providers,
+            apiKeys = uiState.apiKeys,
+            models = uiState.models,
+            initialProviderId = session?.providerId ?: "anthropic",
+            initialModelId = session?.modelId.orEmpty(),
+            initialPreferredKeyId = session?.preferredApiKeyId,
+            onOpenModels = onOpenModels,
+            onApply = { pid, mid, kid -> viewModel.setProviderAndModel(pid, mid, kid) },
+            onDismiss = { showModelPicker = false }
         )
     }
 }

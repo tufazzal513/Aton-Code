@@ -1,6 +1,9 @@
 package com.atoncode.app
 
 import android.app.Application
+import com.atoncode.app.core.ai.ApiKeySelectionManager
+import com.atoncode.app.core.ai.ProviderAdapterRegistry
+import com.atoncode.app.core.ai.StreamingHttpClient
 import com.atoncode.app.core.database.AtonDatabase
 import com.atoncode.app.core.files.ProjectFileManager
 import com.atoncode.app.core.security.SecureKeyStore
@@ -13,10 +16,19 @@ import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
     val database: AtonDatabase = AtonDatabase.getInstance(application)
-    val secureKeyStore: SecureKeyStore = SecureKeyStore()
+    val secureKeyStore: SecureKeyStore = SecureKeyStore(application)
     val projectFileManager: ProjectFileManager = ProjectFileManager(application)
     val preferencesRepository: UserPreferencesRepository = UserPreferencesRepository(application)
-    val repository: AtonRepository = AtonRepository(database, secureKeyStore, projectFileManager)
+    val streamingHttpClient: StreamingHttpClient = StreamingHttpClient()
+    val providerAdapterRegistry: ProviderAdapterRegistry = ProviderAdapterRegistry(streamingHttpClient)
+    val apiKeySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager()
+    val repository: AtonRepository = AtonRepository(
+        db = database,
+        keyStore = secureKeyStore,
+        fileManager = projectFileManager,
+        adapterRegistry = providerAdapterRegistry,
+        keySelectionManager = apiKeySelectionManager
+    )
 }
 
 class AtonCodeApplication : Application() {

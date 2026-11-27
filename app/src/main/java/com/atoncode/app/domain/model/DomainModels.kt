@@ -30,8 +30,15 @@ enum class ApiProtocol(val label: String) {
 enum class ConnectionStatus(val label: String) {
     UNCONFIGURED("Not Configured"),
     CONFIGURED("Configured"),
+    CONNECTING("Connecting"),
     CONNECTED("Connected"),
+    INVALID_API_KEY("Invalid API Key"),
+    MODEL_UNAVAILABLE("Model Unavailable"),
     RATE_LIMITED("Rate Limited"),
+    QUOTA_EXCEEDED("Quota Exceeded"),
+    NETWORK_ERROR("Network Error"),
+    ENDPOINT_ERROR("Endpoint Error"),
+    UNSUPPORTED_PROTOCOL("Unsupported Protocol"),
     ERROR("Connection Error")
 }
 
@@ -104,7 +111,12 @@ data class ProviderPreset(
     val category: String,
     val baseUrl: String,
     val protocol: ApiProtocol,
+    val supportedProtocols: List<ApiProtocol> = listOf(protocol),
     val supportsModelDiscovery: Boolean,
+    val supportsStreaming: Boolean = true,
+    val supportsToolCalling: Boolean = true,
     val isLocal: Boolean = false,
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val requiresApiKey: Boolean = !isLocal,
+    val capabilitiesNotes: String = ""
 )

@@ -3,10 +3,12 @@ package com.atoncode.app.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.atoncode.app.core.database.ApiKeyEntity
+import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.CustomCommandEntity
 import com.atoncode.app.core.database.McpServerEntity
+import com.atoncode.app.core.database.ModelEntity
 import com.atoncode.app.core.database.PermissionRuleEntity
+import com.atoncode.app.core.database.ProviderConnectionEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.database.SkillEntity
 import com.atoncode.app.data.preferences.UserPreferences
@@ -28,11 +30,14 @@ import java.util.UUID
 data class SettingsUiState(
     val preferences: UserPreferences = UserPreferences(),
     val providers: List<ProviderEntity> = emptyList(),
-    val apiKeys: List<ApiKeyEntity> = emptyList(),
+    val apiKeys: List<ApiKeyMetadataEntity> = emptyList(),
+    val models: List<ModelEntity> = emptyList(),
+    val providerConnections: List<ProviderConnectionEntity> = emptyList(),
     val permissionRules: List<PermissionRuleEntity> = emptyList(),
     val customCommands: List<CustomCommandEntity> = emptyList(),
     val skills: List<SkillEntity> = emptyList(),
     val mcpServers: List<McpServerEntity> = emptyList(),
+    val isTestingConnection: Boolean = false,
     val statusMessage: String? = null
 )
 
@@ -41,33 +46,63 @@ class SettingsViewModel(
     private val preferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
-    private val statusMessage = MutableStateFlow<String?>(null)
+    private val asyncState = MutableStateFlow(Pair<Boolean, String?>(false, null))
 
-    val uiState: StateFlow<SettingsUiState> = combine(
+    private val configFlows = combine(
         preferencesRepository.preferencesFlow,
         repository.providers,
         repository.allApiKeys,
+        repository.allModels,
+        repository.providerConnections
+    ) { prefs, providers, keys, models, connections ->
+        ConfigBundle(prefs, providers, keys, models, connections)
+    }
+
+    private val toolFlows = combine(
         repository.permissionRules,
         repository.customCommands,
         repository.skills,
         repository.mcpServers,
-        statusMessage
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
+        asyncState
+    ) { rules, cmds, skills, mcp, async ->
+        ToolBundle(rules, cmds, skills, mcp, async.first, async.second)
+    }
+
+    val uiState: StateFlow<SettingsUiState> = combine(configFlows, toolFlows) { cfg, tools ->
         SettingsUiState(
-            preferences = values[0] as UserPreferences,
-            providers = values[1] as List<ProviderEntity>,
-            apiKeys = values[2] as List<ApiKeyEntity>,
-            permissionRules = values[3] as List<PermissionRuleEntity>,
-            customCommands = values[4] as List<CustomCommandEntity>,
-            skills = values[5] as List<SkillEntity>,
-            mcpServers = values[6] as List<McpServerEntity>,
-            statusMessage = values[7] as String?
+            preferences = cfg.prefs,
+            providers = cfg.providers,
+            apiKeys = cfg.keys,
+            models = cfg.models,
+            providerConnections = cfg.connections,
+            permissionRules = tools.rules,
+            customCommands = tools.cmds,
+            skills = tools.skills,
+            mcpServers = tools.mcp,
+            isTestingConnection = tools.isTesting,
+            statusMessage = tools.statusMessage
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = SettingsUiState()
+    )
+
+    private data class ConfigBundle(
+        val prefs: UserPreferences,
+        val providers: List<ProviderEntity>,
+        val keys: List<ApiKeyMetadataEntity>,
+        val models: List<ModelEntity>,
+        val connections: List<ProviderConnectionEntity>
+    )
+
+    private data class ToolBundle(
+        val rules: List<PermissionRuleEntity>,
+        val cmds: List<CustomCommandEntity>,
+        val skills: List<SkillEntity>,
+        val mcp: List<McpServerEntity>,
+        val isTesting: Boolean,
+        val statusMessage: String?
     )
 
     fun setThemeMode(mode: ThemeMode) {
@@ -105,14 +140,34 @@ class SettingsViewModel(
     fun setWebSearchConfig(enabled: Boolean, provider: String, apiUrl: String) {
         viewModelScope.launch {
             preferencesRepository.setWebSearchConfig(enabled, provider, apiUrl)
-            statusMessage.value = "Web search settings saved"
+            asyncState.value = asyncState.value.copy(second = "Web search settings saved")
         }
     }
 
     fun setDefaultProviderAndModel(providerId: String, modelId: String) {
         viewModelScope.launch {
             preferencesRepository.setDefaultProviderAndModel(providerId, modelId)
-            statusMessage.value = "Default model updated"
+            if (modelId.isNotBlank()) {
+                repository.addManualModel(providerId, modelId, setAsDefault = true)
+            }
+            asyncState.value = asyncState.value.copy(second = "Default model updated")
+        }
+    }
+
+    fun testDefaultProviderConnection() {
+        val state = uiState.value
+        val provider = state.providers.firstOrNull { it.id == state.preferences.defaultProviderId }
+            ?: state.providers.firstOrNull()
+        if (provider == null) {
+            asyncState.value = false to "No provider configured yet."
+            return
+        }
+        viewModelScope.launch {
+            asyncState.value = true to null
+            repository.testProviderConnection(provider, state.preferences.autoKeyFallback).fold(
+                onSuccess = { msg -> asyncState.value = false to "${provider.name}: $msg" },
+                onFailure = { err -> asyncState.value = false to "${provider.name}: ${err.message ?: "Connection failed"}" }
+            )
         }
     }
 
@@ -188,7 +243,7 @@ class SettingsViewModel(
     fun clearSessionHistory() {
         viewModelScope.launch {
             repository.clearAllSessions()
-            statusMessage.value = "All session history cleared"
+            asyncState.value = asyncState.value.copy(second = "All session history cleared")
         }
     }
 
@@ -200,6 +255,8 @@ class SettingsViewModel(
             appendLine("  \"themeMode\": \"${s.preferences.themeMode.name}\",")
             appendLine("  \"defaultAgentMode\": \"${s.preferences.defaultAgentMode.name}\",")
             appendLine("  \"providersConfigured\": ${s.providers.count { it.connectionStatus != "UNCONFIGURED" }},")
+            appendLine("  \"apiKeysConfigured\": ${s.apiKeys.size},")
+            appendLine("  \"modelsCached\": ${s.models.size},")
             appendLine("  \"customCommandsCount\": ${s.customCommands.size},")
             appendLine("  \"skillsCount\": ${s.skills.size},")
             appendLine("  \"mcpServersCount\": ${s.mcpServers.size}")
@@ -208,7 +265,7 @@ class SettingsViewModel(
     }
 
     fun clearStatusMessage() {
-        statusMessage.value = null
+        asyncState.value = asyncState.value.copy(second = null)
     }
 
     class Factory(

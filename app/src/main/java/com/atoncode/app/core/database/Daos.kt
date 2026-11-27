@@ -27,8 +27,23 @@ interface SessionDao {
     @Query("UPDATE sessions SET agentMode = :mode, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateAgentMode(id: String, mode: String, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE sessions SET providerId = :providerId, modelId = :modelId, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateProviderModel(id: String, providerId: String, modelId: String, updatedAt: Long = System.currentTimeMillis())
+    @Query("UPDATE sessions SET providerId = :providerId, modelId = :modelId, preferredApiKeyId = :preferredApiKeyId, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateProviderModel(
+        id: String,
+        providerId: String,
+        modelId: String,
+        preferredApiKeyId: String? = null,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE sessions SET lastInputTokens = :inputTokens, lastOutputTokens = :outputTokens, totalTokensUsed = totalTokensUsed + :totalTokens, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun recordTokenUsage(
+        id: String,
+        inputTokens: Int,
+        outputTokens: Int,
+        totalTokens: Int,
+        updatedAt: Long = System.currentTimeMillis()
+    )
 
     @Query("DELETE FROM sessions WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -93,47 +108,89 @@ interface ProviderDao {
     @Query("SELECT * FROM providers WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ProviderEntity?
 
+    @Query("SELECT COUNT(*) FROM providers")
+    suspend fun count(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(provider: ProviderEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAllIgnore(providers: List<ProviderEntity>)
 
+    @Query("DELETE FROM providers WHERE id = :id")
+    suspend fun deleteById(id: String)
+
     @Query("DELETE FROM providers WHERE id = :id AND isCustom = 1")
     suspend fun deleteCustomById(id: String)
 }
 
 @Dao
-interface ApiKeyDao {
-    @Query("SELECT * FROM api_keys ORDER BY isDefault DESC, createdAt ASC")
-    fun observeAll(): Flow<List<ApiKeyEntity>>
+interface ApiKeyMetadataDao {
+    @Query("SELECT * FROM api_key_metadata ORDER BY isDefault DESC, createdAt ASC")
+    fun observeAll(): Flow<List<ApiKeyMetadataEntity>>
 
-    @Query("SELECT * FROM api_keys WHERE providerId = :providerId ORDER BY isDefault DESC, createdAt ASC")
-    fun observeForProvider(providerId: String): Flow<List<ApiKeyEntity>>
+    @Query("SELECT * FROM api_key_metadata WHERE providerId = :providerId ORDER BY isDefault DESC, createdAt ASC")
+    fun observeForProvider(providerId: String): Flow<List<ApiKeyMetadataEntity>>
 
-    @Query("SELECT * FROM api_keys WHERE providerId = :providerId AND isEnabled = 1 ORDER BY isDefault DESC, createdAt ASC")
-    suspend fun getEnabledForProvider(providerId: String): List<ApiKeyEntity>
+    @Query("SELECT * FROM api_key_metadata WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): ApiKeyMetadataEntity?
+
+    @Query("SELECT * FROM api_key_metadata WHERE providerId = :providerId AND isEnabled = 1 ORDER BY isDefault DESC, createdAt ASC")
+    suspend fun getEnabledForProvider(providerId: String): List<ApiKeyMetadataEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(apiKey: ApiKeyEntity)
+    suspend fun upsert(apiKey: ApiKeyMetadataEntity)
 
-    @Query("UPDATE api_keys SET isDefault = CASE WHEN id = :keyId THEN 1 ELSE 0 END WHERE providerId = :providerId")
+    @Query("UPDATE api_key_metadata SET isDefault = CASE WHEN id = :keyId THEN 1 ELSE 0 END WHERE providerId = :providerId")
     suspend fun setDefaultKey(providerId: String, keyId: String)
 
-    @Query("DELETE FROM api_keys WHERE id = :id")
+    @Query("DELETE FROM api_key_metadata WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM api_key_metadata WHERE providerId = :providerId")
+    suspend fun deleteForProvider(providerId: String)
 }
 
 @Dao
 interface ModelDao {
-    @Query("SELECT * FROM models WHERE providerId = :providerId ORDER BY isDefault DESC, displayName ASC")
+    @Query("SELECT * FROM models ORDER BY isDefault DESC, displayName ASC")
+    fun observeAll(): Flow<List<ModelEntity>>
+
+    @Query("SELECT * FROM models WHERE providerId = :providerId ORDER BY isDefault DESC, isCustom DESC, displayName ASC")
     fun observeForProvider(providerId: String): Flow<List<ModelEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(model: ModelEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(models: List<ModelEntity>)
+
+    @Query("UPDATE models SET isDefault = CASE WHEN modelId = :modelId THEN 1 ELSE 0 END WHERE providerId = :providerId")
+    suspend fun setDefaultModel(providerId: String, modelId: String)
+
+    @Query("DELETE FROM models WHERE providerId = :providerId AND isCustom = 0")
+    suspend fun clearDiscoveredForProvider(providerId: String)
+
     @Query("DELETE FROM models WHERE id = :id")
     suspend fun deleteById(id: String)
+}
+
+@Dao
+interface ProviderConnectionDao {
+    @Query("SELECT * FROM provider_connections ORDER BY lastTestedAt DESC")
+    fun observeAll(): Flow<List<ProviderConnectionEntity>>
+
+    @Query("SELECT * FROM provider_connections WHERE providerId = :providerId LIMIT 1")
+    fun observeForProvider(providerId: String): Flow<ProviderConnectionEntity?>
+
+    @Query("SELECT * FROM provider_connections WHERE providerId = :providerId LIMIT 1")
+    suspend fun getForProvider(providerId: String): ProviderConnectionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(connection: ProviderConnectionEntity)
+
+    @Query("DELETE FROM provider_connections WHERE providerId = :providerId")
+    suspend fun deleteForProvider(providerId: String)
 }
 
 @Dao

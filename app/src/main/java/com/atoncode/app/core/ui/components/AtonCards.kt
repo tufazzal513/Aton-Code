@@ -15,14 +15,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -31,7 +39,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.atoncode.app.core.database.ProjectEntity
 import com.atoncode.app.core.database.ProviderEntity
@@ -159,23 +169,101 @@ fun SettingsItemRow(
 }
 
 @Composable
+fun connectionStatusColor(status: ConnectionStatus): Color {
+    val atonColors = LocalAtonColors.current
+    return when (status) {
+        ConnectionStatus.CONNECTED -> atonColors.success
+        ConnectionStatus.CONFIGURED,
+        ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primary
+        ConnectionStatus.RATE_LIMITED,
+        ConnectionStatus.QUOTA_EXCEEDED -> atonColors.warning
+        ConnectionStatus.INVALID_API_KEY,
+        ConnectionStatus.MODEL_UNAVAILABLE,
+        ConnectionStatus.NETWORK_ERROR,
+        ConnectionStatus.ENDPOINT_ERROR,
+        ConnectionStatus.UNSUPPORTED_PROTOCOL,
+        ConnectionStatus.ERROR -> MaterialTheme.colorScheme.error
+        ConnectionStatus.UNCONFIGURED -> atonColors.mutedText
+    }
+}
+
+@Composable
+fun ProviderBrandBadge(
+    providerId: String,
+    name: String,
+    isCustom: Boolean = false,
+    isLocal: Boolean = false,
+    isEnabled: Boolean = true,
+    size: Dp = 42.dp
+) {
+    val atonColors = LocalAtonColors.current
+    val (monogram, accent, iconVector) = when (providerId.lowercase()) {
+        "openai" -> Triple("OA", Color(0xFF10A37F), null)
+        "anthropic" -> Triple("AN", Color(0xFFD97757), null)
+        "gemini" -> Triple("GM", Color(0xFF4285F4), null)
+        "openrouter" -> Triple("OR", Color(0xFF6366F1), Icons.Rounded.Hub)
+        "groq" -> Triple("GQ", Color(0xFFF97316), Icons.Rounded.Bolt)
+        "deepseek" -> Triple("DS", Color(0xFF3B82F6), null)
+        "mistral" -> Triple("MS", Color(0xFFEA580C), null)
+        "xai" -> Triple("xA", Color(0xFF38BDF8), null)
+        "together" -> Triple("TG", Color(0xFF8B5CF6), null)
+        "cerebras" -> Triple("CB", Color(0xFFEC4899), Icons.Rounded.Bolt)
+        "fireworks" -> Triple("FW", Color(0xFFA855F7), null)
+        "perplexity" -> Triple("PX", Color(0xFF14B8A6), Icons.Rounded.Public)
+        "huggingface" -> Triple("HF", Color(0xFFEAB308), null)
+        "ollama" -> Triple("OL", Color(0xFF22C55E), Icons.Rounded.Storage)
+        "lmstudio" -> Triple("LM", Color(0xFF06B6D4), Icons.Rounded.Storage)
+        else -> when {
+            isLocal -> Triple("LC", Color(0xFF06B6D4), Icons.Rounded.Storage)
+            isCustom -> Triple("CU", MaterialTheme.colorScheme.tertiary, Icons.Rounded.Tune)
+            else -> Triple(
+                name.trim().take(2).uppercase().ifEmpty { "AI" },
+                MaterialTheme.colorScheme.primary,
+                Icons.Rounded.Memory
+            )
+        }
+    }
+
+    val effectiveTint = if (isEnabled) accent else atonColors.mutedText
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = effectiveTint.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, effectiveTint.copy(alpha = 0.32f)),
+        modifier = Modifier.size(size)
+    ) {
+        androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+            if (iconVector != null && (providerId in setOf("openrouter", "perplexity", "ollama", "lmstudio") || isCustom || isLocal)) {
+                Icon(
+                    imageVector = iconVector,
+                    contentDescription = name,
+                    tint = effectiveTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Text(
+                    text = monogram,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = effectiveTint
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun ProviderCard(
     provider: ProviderEntity,
     keyCount: Int,
     onClick: () -> Unit,
+    onToggleEnabled: ((Boolean) -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val atonColors = LocalAtonColors.current
     val status = runCatching { ConnectionStatus.valueOf(provider.connectionStatus) }
         .getOrDefault(ConnectionStatus.UNCONFIGURED)
-
-    val statusColor = when (status) {
-        ConnectionStatus.CONNECTED -> atonColors.success
-        ConnectionStatus.CONFIGURED -> MaterialTheme.colorScheme.primary
-        ConnectionStatus.RATE_LIMITED -> atonColors.warning
-        ConnectionStatus.ERROR -> MaterialTheme.colorScheme.error
-        ConnectionStatus.UNCONFIGURED -> atonColors.mutedText
-    }
+    val statusColor = connectionStatusColor(status)
+    val activeModel = provider.customModelId.ifBlank { provider.defaultModelId }
 
     Surface(
         modifier = modifier
@@ -187,72 +275,112 @@ fun ProviderCard(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, atonColors.subtleBorder)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, atonColors.subtleBorder),
-                modifier = Modifier.size(40.dp)
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Memory,
-                    contentDescription = provider.name,
-                    tint = if (provider.isEnabled) MaterialTheme.colorScheme.primary else atonColors.mutedText,
-                    modifier = Modifier.padding(9.dp)
+                ProviderBrandBadge(
+                    providerId = provider.id,
+                    name = provider.name,
+                    isCustom = provider.isCustom,
+                    isLocal = provider.isLocal,
+                    isEnabled = provider.isEnabled
                 )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = provider.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Surface(
-                        shape = MaterialTheme.shapes.extraSmall,
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = provider.category,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            text = provider.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (provider.isEnabled) MaterialTheme.colorScheme.onSurface else atonColors.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = provider.category,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = buildString {
+                            if (activeModel.isNotBlank()) {
+                                append(activeModel)
+                            } else {
+                                append(provider.baseUrl.removePrefix("https://").removePrefix("http://"))
+                            }
+                            append(" • $keyCount key${if (keyCount == 1) "" else "s"}")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.extraSmall,
+                    color = statusColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = if (provider.isEnabled) status.label else "Disabled",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (provider.isEnabled) statusColor else atonColors.mutedText,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            if (onToggleEnabled != null || onRemove != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (provider.isEnabled) "Active" else "Disabled",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onRemove != null) {
+                            IconButton(
+                                onClick = onRemove,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("remove_provider_${provider.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Remove ${provider.name}",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (onToggleEnabled != null) {
+                            Switch(
+                                checked = provider.isEnabled,
+                                onCheckedChange = onToggleEnabled,
+                                modifier = Modifier.testTag("toggle_provider_${provider.id}")
+                            )
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = if (provider.defaultModelId.isNotBlank()) {
-                        "${provider.defaultModelId} • $keyCount key${if (keyCount == 1) "" else "s"}"
-                    } else {
-                        "${provider.baseUrl} • $keyCount key${if (keyCount == 1) "" else "s"}"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                shape = MaterialTheme.shapes.extraSmall,
-                color = statusColor.copy(alpha = 0.14f)
-            ) {
-                Text(
-                    text = status.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
             }
         }
     }

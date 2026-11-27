@@ -1,5 +1,7 @@
 package com.atoncode.app.core.security
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -12,15 +14,24 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware-backed Android Keystore AES-256-GCM encryption for API keys and credentials.
+ * Stores encrypted secrets exclusively in private SharedPreferences outside Room and DataStore.
  * Never logs raw key values.
  */
-class SecureKeyStore {
+class SecureKeyStore(context: Context? = null) {
+
+    private val appContext = context?.applicationContext
+
+    private val vaultPrefs: SharedPreferences? by lazy {
+        appContext?.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     companion object {
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS = "aton_code_api_key_master"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_LENGTH_BITS = 128
+        private const val VAULT_PREFS_NAME = "aton_secure_key_vault"
+        private const val KEY_PREFIX = "secret_"
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -70,6 +81,24 @@ class SecureKeyStore {
         } catch (_: Exception) {
             ""
         }
+    }
+
+    fun storeSecret(keyId: String, rawSecret: String): Boolean {
+        val prefs = vaultPrefs ?: return false
+        val trimmed = rawSecret.trim()
+        if (trimmed.isEmpty()) return false
+        val encrypted = encrypt(trimmed)
+        return prefs.edit().putString("$KEY_PREFIX$keyId", encrypted).commit()
+    }
+
+    fun retrieveSecret(keyId: String): String {
+        val prefs = vaultPrefs ?: return ""
+        val encrypted = prefs.getString("$KEY_PREFIX$keyId", null).orEmpty()
+        return if (encrypted.isEmpty()) "" else decrypt(encrypted)
+    }
+
+    fun deleteSecret(keyId: String) {
+        vaultPrefs?.edit()?.remove("$KEY_PREFIX$keyId")?.apply()
     }
 
     fun maskKey(rawKey: String): String {

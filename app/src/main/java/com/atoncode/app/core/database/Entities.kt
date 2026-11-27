@@ -11,9 +11,13 @@ data class SessionEntity(
     val projectName: String? = null,
     val providerId: String,
     val modelId: String,
+    val preferredApiKeyId: String? = null,
     val agentMode: String = "BUILD",
     val lastActivitySummary: String = "New session",
     val messageCount: Int = 0,
+    val lastInputTokens: Int = 0,
+    val lastOutputTokens: Int = 0,
+    val totalTokensUsed: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -54,21 +58,28 @@ data class ProviderEntity(
     val isCustom: Boolean = false,
     val isLocal: Boolean = false,
     val supportsModelDiscovery: Boolean = true,
+    val supportsStreaming: Boolean = true,
+    val supportsToolCalling: Boolean = true,
+    val allowInsecureHttp: Boolean = false,
+    val capabilitiesNotes: String = "",
     val connectionStatus: String = "UNCONFIGURED",
     val lastTestedAt: Long? = null
 )
 
-@Entity(tableName = "api_keys")
-data class ApiKeyEntity(
+@Entity(tableName = "api_key_metadata")
+data class ApiKeyMetadataEntity(
     @PrimaryKey val id: String,
     val providerId: String,
     val label: String,
-    val encryptedValue: String,
     val maskedPreview: String,
     val isEnabled: Boolean = true,
     val isDefault: Boolean = false,
     val connectionStatus: String = "CONFIGURED",
     val lastError: String? = null,
+    val lastErrorType: String? = null,
+    val failureCount: Int = 0,
+    val cooldownUntilMs: Long = 0L,
+    val lastUsedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -80,7 +91,27 @@ data class ModelEntity(
     val displayName: String,
     val isCustom: Boolean = false,
     val isDefault: Boolean = false,
-    val contextWindow: Int? = null
+    val contextWindow: Int? = null,
+    val supportsText: Boolean = true,
+    val supportsStreaming: Boolean? = null,
+    val supportsImageInput: Boolean? = null,
+    val supportsToolCalling: Boolean? = null,
+    val supportsStructuredOutput: Boolean? = null,
+    val discoveredAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "provider_connections")
+data class ProviderConnectionEntity(
+    @PrimaryKey val providerId: String,
+    val status: String = "UNCONFIGURED",
+    val diagnosticMessage: String = "",
+    val errorType: String? = null,
+    val latencyMs: Long? = null,
+    val discoveredModelsCount: Int? = null,
+    val supportsStreaming: Boolean? = null,
+    val supportsToolCalling: Boolean? = null,
+    val lastFallbackNotice: String? = null,
+    val lastTestedAt: Long? = null
 )
 
 @Entity(tableName = "tool_executions")

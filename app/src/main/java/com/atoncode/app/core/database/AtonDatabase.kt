@@ -19,8 +19,9 @@ import kotlinx.coroutines.launch
         MessageEntity::class,
         ProjectEntity::class,
         ProviderEntity::class,
-        ApiKeyEntity::class,
+        ApiKeyMetadataEntity::class,
         ModelEntity::class,
+        ProviderConnectionEntity::class,
         ToolExecutionEntity::class,
         FileChangeEntity::class,
         PermissionRuleEntity::class,
@@ -28,7 +29,7 @@ import kotlinx.coroutines.launch
         CustomCommandEntity::class,
         SkillEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AtonDatabase : RoomDatabase() {
@@ -36,8 +37,9 @@ abstract class AtonDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun projectDao(): ProjectDao
     abstract fun providerDao(): ProviderDao
-    abstract fun apiKeyDao(): ApiKeyDao
+    abstract fun apiKeyMetadataDao(): ApiKeyMetadataDao
     abstract fun modelDao(): ModelDao
+    abstract fun providerConnectionDao(): ProviderConnectionDao
     abstract fun toolExecutionDao(): ToolExecutionDao
     abstract fun fileChangeDao(): FileChangeDao
     abstract fun permissionRuleDao(): PermissionRuleDao
@@ -55,6 +57,79 @@ abstract class AtonDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN preferredApiKeyId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE sessions ADD COLUMN lastInputTokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sessions ADD COLUMN lastOutputTokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sessions ADD COLUMN totalTokensUsed INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE providers ADD COLUMN supportsStreaming INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE providers ADD COLUMN supportsToolCalling INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE providers ADD COLUMN allowInsecureHttp INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE providers ADD COLUMN capabilitiesNotes TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE models ADD COLUMN supportsText INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE models ADD COLUMN supportsStreaming INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE models ADD COLUMN supportsImageInput INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE models ADD COLUMN supportsToolCalling INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE models ADD COLUMN supportsStructuredOutput INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE models ADD COLUMN discoveredAt INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS api_key_metadata (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        providerId TEXT NOT NULL,
+                        label TEXT NOT NULL,
+                        maskedPreview TEXT NOT NULL,
+                        isEnabled INTEGER NOT NULL,
+                        isDefault INTEGER NOT NULL,
+                        connectionStatus TEXT NOT NULL,
+                        lastError TEXT,
+                        lastErrorType TEXT,
+                        failureCount INTEGER NOT NULL,
+                        cooldownUntilMs INTEGER NOT NULL,
+                        lastUsedAt INTEGER,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                // Preserve non-secret metadata from legacy api_keys table if present, then drop raw/legacy table
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO api_key_metadata (
+                        id, providerId, label, maskedPreview, isEnabled, isDefault,
+                        connectionStatus, lastError, lastErrorType, failureCount,
+                        cooldownUntilMs, lastUsedAt, createdAt
+                    )
+                    SELECT id, providerId, label, maskedPreview, isEnabled, isDefault,
+                           connectionStatus, lastError, NULL, 0, 0, NULL, createdAt
+                    FROM api_keys
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE IF EXISTS api_keys")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS provider_connections (
+                        providerId TEXT NOT NULL PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        diagnosticMessage TEXT NOT NULL,
+                        errorType TEXT,
+                        latencyMs INTEGER,
+                        discoveredModelsCount INTEGER,
+                        supportsStreaming INTEGER,
+                        supportsToolCalling INTEGER,
+                        lastFallbackNotice TEXT,
+                        lastTestedAt INTEGER
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AtonDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
@@ -67,7 +142,7 @@ abstract class AtonDatabase : RoomDatabase() {
                 AtonDatabase::class.java,
                 "aton_code.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -81,23 +156,25 @@ abstract class AtonDatabase : RoomDatabase() {
 
         suspend fun seedDefaults(db: AtonDatabase) {
             val defaultProviders = listOf(
-                ProviderEntity("anthropic", "Anthropic", "Frontier", "https://api.anthropic.com", ApiProtocol.ANTHROPIC_MESSAGES.name, supportsModelDiscovery = true),
-                ProviderEntity("openai", "OpenAI", "Frontier", "https://api.openai.com/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("gemini", "Google Gemini", "Frontier", "https://generativelanguage.googleapis.com", ApiProtocol.GOOGLE_GEMINI.name, supportsModelDiscovery = true),
-                ProviderEntity("openrouter", "OpenRouter", "Aggregator", "https://openrouter.ai/api/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("groq", "Groq", "Fast Inference", "https://api.groq.com/openai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("deepseek", "DeepSeek", "Frontier", "https://api.deepseek.com/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("mistral", "Mistral", "Frontier", "https://api.mistral.ai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("xai", "xAI", "Frontier", "https://api.x.ai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("together", "Together AI", "Inference", "https://api.together.xyz/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("cerebras", "Cerebras", "Fast Inference", "https://api.cerebras.ai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("fireworks", "Fireworks AI", "Inference", "https://api.fireworks.ai/inference/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true),
-                ProviderEntity("huggingface", "Hugging Face", "Inference", "https://api-inference.huggingface.co/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = false),
-                ProviderEntity("perplexity", "Perplexity", "Search AI", "https://api.perplexity.ai", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = false),
-                ProviderEntity("ollama", "Ollama", "Local Server", "http://127.0.0.1:11434", ApiProtocol.OLLAMA_LOCAL.name, isLocal = true, supportsModelDiscovery = true),
-                ProviderEntity("lmstudio", "LM Studio", "Local Server", "http://127.0.0.1:1234/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, isLocal = true, supportsModelDiscovery = true)
+                ProviderEntity("anthropic", "Anthropic", "Frontier", "https://api.anthropic.com", ApiProtocol.ANTHROPIC_MESSAGES.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("openai", "OpenAI", "Frontier", "https://api.openai.com/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("gemini", "Google Gemini", "Frontier", "https://generativelanguage.googleapis.com", ApiProtocol.GOOGLE_GEMINI.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("openrouter", "OpenRouter", "Aggregator", "https://openrouter.ai/api/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("groq", "Groq", "Fast Inference", "https://api.groq.com/openai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("deepseek", "DeepSeek", "Frontier", "https://api.deepseek.com/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("mistral", "Mistral", "Frontier", "https://api.mistral.ai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("xai", "xAI", "Frontier", "https://api.x.ai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("together", "Together AI", "Inference", "https://api.together.xyz/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("cerebras", "Cerebras", "Fast Inference", "https://api.cerebras.ai/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("fireworks", "Fireworks AI", "Inference", "https://api.fireworks.ai/inference/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true),
+                ProviderEntity("perplexity", "Perplexity", "Search AI", "https://api.perplexity.ai", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = false, supportsStreaming = true, supportsToolCalling = false, capabilitiesNotes = "No /models discovery endpoint; manual model entry required (e.g. sonar, sonar-pro). Tool calling is not generally supported."),
+                ProviderEntity("huggingface", "Hugging Face Inference", "Inference", "https://router.huggingface.co/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true, capabilitiesNotes = "OpenAI-compatible router. Tool calling and discovery depend on the selected upstream model/provider."),
+                ProviderEntity("ollama", "Ollama", "Local Server", "http://127.0.0.1:11434", ApiProtocol.OLLAMA_LOCAL.name, isLocal = true, allowInsecureHttp = true, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true, capabilitiesNotes = "Local HTTP endpoint allowed for trusted loopback/LAN Ollama servers."),
+                ProviderEntity("lmstudio", "LM Studio", "Local Server", "http://127.0.0.1:1234/v1", ApiProtocol.OPENAI_CHAT_COMPLETIONS.name, isLocal = true, allowInsecureHttp = true, supportsModelDiscovery = true, supportsStreaming = true, supportsToolCalling = true, capabilitiesNotes = "Local HTTP endpoint allowed for trusted loopback/LAN LM Studio servers.")
             )
-            db.providerDao().insertAllIgnore(defaultProviders)
+            if (db.providerDao().count() == 0) {
+                db.providerDao().insertAllIgnore(defaultProviders)
+            }
 
             val defaultCommands = listOf(
                 CustomCommandEntity("cmd_fix", "/fix", "Diagnose and repair bugs or failing logic", "Inspect the relevant files, pinpoint the root cause, and propose or apply a minimal verified fix."),

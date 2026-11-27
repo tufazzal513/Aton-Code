@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Code
@@ -30,9 +32,12 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -56,13 +61,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.atoncode.app.core.ai.ProviderCatalog
 import com.atoncode.app.core.ui.components.SettingsCard
 import com.atoncode.app.core.ui.components.SettingsItemRow
+import com.atoncode.app.domain.model.ConnectionStatus
 import com.atoncode.app.domain.model.ThemeMode
 import java.nio.charset.StandardCharsets
 
 private enum class ActiveSettingsDialog {
-    AGENT, DEFAULT_MODEL, WEB_SEARCH, MCP, PERMISSIONS, COMMANDS, SKILLS,
+    AGENT, DEFAULT_MODEL, DIAGNOSTICS, WEB_SEARCH, MCP, PERMISSIONS, COMMANDS, SKILLS,
     BATTERY_GUIDE, CLEAR_HISTORY, PRIVACY, LICENSES, DEVELOPER
 }
 
@@ -72,6 +79,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onOpenProviders: () -> Unit,
     onOpenProviderDetail: (String) -> Unit,
+    onOpenAddProvider: (String?) -> Unit,
+    onOpenModels: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -100,7 +109,12 @@ fun SettingsScreen(
         }
     }
 
-    val configuredProvidersCount = uiState.providers.count { it.connectionStatus != "UNCONFIGURED" }
+    val configuredProvidersCount = uiState.providers.count { it.connectionStatus != ConnectionStatus.UNCONFIGURED.name }
+    val defaultProvider = uiState.providers.firstOrNull { it.id == prefs.defaultProviderId }
+    val defaultConn = uiState.providerConnections.firstOrNull { it.providerId == prefs.defaultProviderId }
+    val defaultStatus = runCatching {
+        ConnectionStatus.valueOf(defaultProvider?.connectionStatus ?: ConnectionStatus.UNCONFIGURED.name)
+    }.getOrDefault(ConnectionStatus.UNCONFIGURED)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -131,51 +145,118 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. PROVIDERS & API KEYS
+            // 1. AI PROVIDERS
             item {
-                SettingsCard(title = "Providers & API Keys") {
+                SettingsCard(title = "AI Providers") {
                     SettingsItemRow(
-                        title = "AI Providers & Custom Endpoints",
+                        title = "Manage Providers",
                         subtitle = "$configuredProvidersCount configured · ${uiState.providers.size} available",
                         icon = Icons.Rounded.Memory,
                         onClick = onOpenProviders,
                         testTag = "settings_providers_row"
                     )
                     SettingsItemRow(
-                        title = "API Key Vault",
-                        subtitle = "${uiState.apiKeys.size} Keystore-encrypted key(s) stored",
-                        icon = Icons.Rounded.Key,
-                        onClick = onOpenProviders
+                        title = "Add Provider",
+                        subtitle = "Configure a built-in provider or gateway",
+                        icon = Icons.Rounded.AddCircleOutline,
+                        onClick = { onOpenAddProvider(null) },
+                        testTag = "settings_add_provider_row"
                     )
                     SettingsItemRow(
-                        title = "Automatic Key Fallback",
-                        subtitle = "Switch to backup key on eligible rate-limit/quota responses",
+                        title = "Custom Provider",
+                        subtitle = "Connect any OpenAI or Anthropic-compatible endpoint",
+                        icon = Icons.Rounded.Tune,
+                        showDivider = false,
+                        onClick = { onOpenAddProvider(ProviderCatalog.CUSTOM_OPENAI_PRESET_ID) },
+                        testTag = "settings_custom_provider_row"
+                    )
+                }
+            }
+
+            // 2. API KEYS
+            item {
+                SettingsCard(title = "API Keys") {
+                    SettingsItemRow(
+                        title = "Manage Keys",
+                        subtitle = "${uiState.apiKeys.size} Keystore-encrypted key(s) stored",
+                        icon = Icons.Rounded.Key,
+                        onClick = onOpenProviders,
+                        testTag = "settings_manage_keys_row"
+                    )
+                    SettingsItemRow(
+                        title = "Add Key to Default Provider",
+                        subtitle = "Add or test keys for ${defaultProvider?.name ?: prefs.defaultProviderId}",
+                        icon = Icons.Rounded.Key,
+                        onClick = { onOpenProviderDetail(defaultProvider?.id ?: prefs.defaultProviderId) },
+                        testTag = "settings_add_key_row"
+                    )
+                    SettingsItemRow(
+                        title = "Automatic Fallback",
+                        subtitle = "Switch to backup key on rate limits or quota errors",
                         icon = Icons.Rounded.Tune,
                         showDivider = false,
                         trailingContent = {
                             Switch(
                                 checked = prefs.autoKeyFallback,
-                                onCheckedChange = viewModel::setAutoKeyFallback
+                                onCheckedChange = viewModel::setAutoKeyFallback,
+                                modifier = Modifier.testTag("settings_auto_fallback_switch")
                             )
                         }
                     )
                 }
             }
 
-            // 2. MODEL SETTINGS
+            // 3. MODELS
             item {
-                SettingsCard(title = "Model Settings") {
+                SettingsCard(title = "Models") {
                     SettingsItemRow(
-                        title = "Default Provider & Model",
-                        subtitle = if (prefs.defaultModelId.isNotBlank()) "${prefs.defaultProviderId} · ${prefs.defaultModelId}" else "${prefs.defaultProviderId} (no default model set)",
+                        title = "Default Model",
+                        subtitle = if (prefs.defaultModelId.isNotBlank()) {
+                            "${defaultProvider?.name ?: prefs.defaultProviderId} · ${prefs.defaultModelId}"
+                        } else {
+                            "${defaultProvider?.name ?: prefs.defaultProviderId} (not set)"
+                        },
+                        icon = Icons.Rounded.AutoAwesome,
+                        onClick = { activeDialog = ActiveSettingsDialog.DEFAULT_MODEL },
+                        testTag = "settings_default_model_row"
+                    )
+                    SettingsItemRow(
+                        title = "Model Selection & Discovery",
+                        subtitle = "${uiState.models.size} cached/manual model(s) across providers",
                         icon = Icons.Rounded.AutoAwesome,
                         showDivider = false,
-                        onClick = { activeDialog = ActiveSettingsDialog.DEFAULT_MODEL }
+                        onClick = { onOpenModels(prefs.defaultProviderId) },
+                        testTag = "settings_models_row"
                     )
                 }
             }
 
-            // 3. AGENT SETTINGS
+            // 4. CONNECTION STATUS
+            item {
+                SettingsCard(title = "Connection Status") {
+                    SettingsItemRow(
+                        title = "Test Connection",
+                        subtitle = defaultConn?.diagnosticMessage?.ifBlank { null }
+                            ?: "${defaultProvider?.name ?: prefs.defaultProviderId}: ${defaultStatus.label}",
+                        icon = Icons.Rounded.WifiTethering,
+                        trailingContent = if (uiState.isTestingConnection) {
+                            { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
+                        } else null,
+                        onClick = { viewModel.testDefaultProviderConnection() },
+                        testTag = "settings_test_connection_row"
+                    )
+                    SettingsItemRow(
+                        title = "Provider Diagnostics",
+                        subtitle = "${uiState.providerConnections.count { it.status == ConnectionStatus.CONNECTED.name }} connected · view latency & errors",
+                        icon = Icons.Rounded.Speed,
+                        showDivider = false,
+                        onClick = { activeDialog = ActiveSettingsDialog.DIAGNOSTICS },
+                        testTag = "settings_diagnostics_row"
+                    )
+                }
+            }
+
+            // 5. AGENT SETTINGS
             item {
                 SettingsCard(title = "Agent Settings") {
                     SettingsItemRow(
@@ -188,7 +269,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. BACKGROUND WORK
+            // 6. BACKGROUND WORK
             item {
                 SettingsCard(title = "Background Work") {
                     SettingsItemRow(
@@ -223,7 +304,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. WEB SEARCH
+            // 7. WEB SEARCH
             item {
                 SettingsCard(title = "Web Search") {
                     SettingsItemRow(
@@ -236,7 +317,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. MCP SERVERS
+            // 8. MCP SERVERS
             item {
                 SettingsCard(title = "MCP Servers") {
                     SettingsItemRow(
@@ -249,7 +330,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. PERMISSIONS
+            // 9. PERMISSIONS
             item {
                 SettingsCard(title = "Permissions") {
                     SettingsItemRow(
@@ -262,22 +343,15 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. CUSTOM COMMANDS
+            // 10. CUSTOM COMMANDS & SKILLS
             item {
-                SettingsCard(title = "Custom Commands") {
+                SettingsCard(title = "Commands & Skills") {
                     SettingsItemRow(
                         title = "Slash Commands",
                         subtitle = "${uiState.customCommands.count { it.isEnabled }} enabled (${uiState.customCommands.size} total)",
                         icon = Icons.Rounded.Code,
-                        showDivider = false,
                         onClick = { activeDialog = ActiveSettingsDialog.COMMANDS }
                     )
-                }
-            }
-
-            // 9. SKILLS
-            item {
-                SettingsCard(title = "Skills") {
                     SettingsItemRow(
                         title = "Reusable AI Skills",
                         subtitle = "${uiState.skills.count { it.isEnabled }} enabled",
@@ -288,7 +362,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 10. APPEARANCE
+            // 11. APPEARANCE
             item {
                 SettingsCard(title = "Appearance") {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -320,9 +394,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 11. CONNECTIONS
+            // 12. CONNECTIONS (LOCAL SERVERS)
             item {
-                SettingsCard(title = "Connections") {
+                SettingsCard(title = "Local Connections") {
                     SettingsItemRow(
                         title = "Ollama Server",
                         subtitle = "Configure LAN/local Ollama endpoint & port",
@@ -339,9 +413,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 12. DATA MANAGEMENT
+            // 13. DATA MANAGEMENT & ABOUT
             item {
-                SettingsCard(title = "Data Management") {
+                SettingsCard(title = "Data & About") {
                     SettingsItemRow(
                         title = "Export Workspace Summary (JSON)",
                         subtitle = "Save configuration snapshot via Storage Access Framework",
@@ -353,15 +427,8 @@ fun SettingsScreen(
                         subtitle = "Delete all chat sessions & messages (keeps API keys & projects)",
                         icon = Icons.Rounded.DeleteForever,
                         iconTint = MaterialTheme.colorScheme.error,
-                        showDivider = false,
                         onClick = { activeDialog = ActiveSettingsDialog.CLEAR_HISTORY }
                     )
-                }
-            }
-
-            // 13. ABOUT
-            item {
-                SettingsCard(title = "About") {
                     SettingsItemRow(
                         title = "Application Version",
                         subtitle = "ATON CODE v1.0.0 (Native Kotlin + Jetpack Compose)",
@@ -403,6 +470,29 @@ fun SettingsScreen(
             currentModelId = prefs.defaultModelId,
             onDismiss = { activeDialog = null },
             onSave = viewModel::setDefaultProviderAndModel
+        )
+        ActiveSettingsDialog.DIAGNOSTICS -> AlertDialog(
+            onDismissRequest = { activeDialog = null },
+            title = { Text("Provider Diagnostics") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (uiState.providerConnections.isEmpty()) {
+                        Text(
+                            "No connection tests have been run yet. Tap Test Connection in Settings or inside a provider detail screen.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        uiState.providerConnections.forEach { conn ->
+                            val name = uiState.providers.firstOrNull { it.id == conn.providerId }?.name ?: conn.providerId
+                            Text(
+                                text = "$name (${conn.status}${conn.latencyMs?.let { ", ${it}ms" } ?: ""}): ${conn.diagnosticMessage}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { activeDialog = null }) { Text("Close") } }
         )
         ActiveSettingsDialog.WEB_SEARCH -> WebSearchConfigDialog(
             prefs = prefs,

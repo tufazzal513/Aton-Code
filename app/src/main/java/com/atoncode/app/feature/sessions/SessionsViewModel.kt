@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.atoncode.app.core.database.ApiKeyMetadataEntity
+import com.atoncode.app.core.database.ModelEntity
 import com.atoncode.app.core.database.ProjectEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.database.SessionEntity
@@ -22,6 +24,8 @@ data class SessionsUiState(
     val sessions: List<SessionEntity> = emptyList(),
     val projects: List<ProjectEntity> = emptyList(),
     val providers: List<ProviderEntity> = emptyList(),
+    val apiKeys: List<ApiKeyMetadataEntity> = emptyList(),
+    val models: List<ModelEntity> = emptyList(),
     val preferences: UserPreferences = UserPreferences(),
     val searchQuery: String = ""
 )
@@ -33,18 +37,26 @@ class SessionsViewModel(
 
     private val searchQuery = MutableStateFlow("")
 
-    val uiState: StateFlow<SessionsUiState> = combine(
+    private val coreDataFlow = combine(
         repository.sessions,
         repository.projects,
         repository.providers,
+        repository.allApiKeys,
+        repository.allModels
+    ) { sessions, projects, providers, keys, models ->
+        SessionDataBundle(sessions, projects, providers, keys, models)
+    }
+
+    val uiState: StateFlow<SessionsUiState> = combine(
+        coreDataFlow,
         preferencesRepository.preferencesFlow,
         searchQuery
-    ) { sessions, projects, providers, prefs, query ->
+    ) { data, prefs, query ->
         val filtered = if (query.isBlank()) {
-            sessions
+            data.sessions
         } else {
             val q = query.trim().lowercase()
-            sessions.filter {
+            data.sessions.filter {
                 it.title.lowercase().contains(q) ||
                     (it.projectName?.lowercase()?.contains(q) == true) ||
                     it.providerId.lowercase().contains(q) ||
@@ -53,8 +65,10 @@ class SessionsViewModel(
         }
         SessionsUiState(
             sessions = filtered,
-            projects = projects,
-            providers = providers,
+            projects = data.projects,
+            providers = data.providers,
+            apiKeys = data.keys,
+            models = data.models,
             preferences = prefs,
             searchQuery = query
         )
@@ -62,6 +76,14 @@ class SessionsViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = SessionsUiState()
+    )
+
+    private data class SessionDataBundle(
+        val sessions: List<SessionEntity>,
+        val projects: List<ProjectEntity>,
+        val providers: List<ProviderEntity>,
+        val keys: List<ApiKeyMetadataEntity>,
+        val models: List<ModelEntity>
     )
 
     fun updateSearchQuery(query: String) {
@@ -75,6 +97,7 @@ class SessionsViewModel(
         newProjectName: String,
         providerId: String,
         modelId: String,
+        preferredApiKeyId: String?,
         agentMode: AgentMode,
         onCreated: (String) -> Unit
     ) {
@@ -92,7 +115,8 @@ class SessionsViewModel(
                 project = resolvedProject,
                 providerId = providerId,
                 modelId = modelId,
-                agentMode = agentMode
+                agentMode = agentMode,
+                preferredApiKeyId = preferredApiKeyId
             )
             onCreated(session.id)
         }

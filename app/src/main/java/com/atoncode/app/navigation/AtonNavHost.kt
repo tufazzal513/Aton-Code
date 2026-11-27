@@ -46,6 +46,10 @@ import com.atoncode.app.feature.projects.ProjectInfoScreen
 import com.atoncode.app.feature.projects.ProjectInfoViewModel
 import com.atoncode.app.feature.projects.ProjectsScreen
 import com.atoncode.app.feature.projects.ProjectsViewModel
+import com.atoncode.app.feature.providers.AddProviderScreen
+import com.atoncode.app.feature.providers.AddProviderViewModel
+import com.atoncode.app.feature.providers.ModelsScreen
+import com.atoncode.app.feature.providers.ModelsViewModel
 import com.atoncode.app.feature.providers.ProviderDetailScreen
 import com.atoncode.app.feature.providers.ProviderDetailViewModel
 import com.atoncode.app.feature.providers.ProvidersListScreen
@@ -254,6 +258,12 @@ fun AtonNavHost(
                             onOpenProviders = { navController.navigate(ProvidersRoute) },
                             onOpenProviderDetail = { providerId ->
                                 navController.navigate(ProviderDetailRoute(providerId))
+                            },
+                            onOpenAddProvider = { presetId ->
+                                navController.navigate(AddProviderRoute(presetId))
+                            },
+                            onOpenModels = { providerId ->
+                                navController.navigate(ModelsRoute(providerId))
                             }
                         )
                     }
@@ -261,12 +271,17 @@ fun AtonNavHost(
                     composable<SessionDetailRoute> { entry ->
                         val route = entry.toRoute<SessionDetailRoute>()
                         val vm: SessionDetailViewModel = viewModel(
-                            factory = SessionDetailViewModel.Factory(route.sessionId, container.repository)
+                            factory = SessionDetailViewModel.Factory(
+                                route.sessionId,
+                                container.repository,
+                                container.preferencesRepository
+                            )
                         )
                         SessionDetailScreen(
                             viewModel = vm,
                             onBack = { navController.popBackStack() },
-                            onOpenProviders = { navController.navigate(ProvidersRoute) }
+                            onOpenProviders = { navController.navigate(ProvidersRoute) },
+                            onOpenModels = { providerId -> navController.navigate(ModelsRoute(providerId)) }
                         )
                     }
 
@@ -297,6 +312,9 @@ fun AtonNavHost(
                             onBack = { navController.popBackStack() },
                             onOpenProvider = { providerId ->
                                 navController.navigate(ProviderDetailRoute(providerId))
+                            },
+                            onOpenAddProvider = { presetId ->
+                                navController.navigate(AddProviderRoute(presetId))
                             }
                         )
                     }
@@ -307,6 +325,39 @@ fun AtonNavHost(
                             factory = ProviderDetailViewModel.Factory(route.providerId, container.repository)
                         )
                         ProviderDetailScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenModels = { providerId ->
+                                navController.navigate(ModelsRoute(providerId))
+                            }
+                        )
+                    }
+
+                    composable<AddProviderRoute> { entry ->
+                        val route = entry.toRoute<AddProviderRoute>()
+                        val vm: AddProviderViewModel = viewModel(
+                            factory = AddProviderViewModel.Factory(route.presetId, container.repository)
+                        )
+                        AddProviderScreen(
+                            viewModel = vm,
+                            onCancel = { navController.popBackStack() },
+                            onSaved = { providerId ->
+                                navController.popBackStack()
+                                navController.navigate(ProviderDetailRoute(providerId))
+                            }
+                        )
+                    }
+
+                    composable<ModelsRoute> { entry ->
+                        val route = entry.toRoute<ModelsRoute>()
+                        val vm: ModelsViewModel = viewModel(
+                            factory = ModelsViewModel.Factory(
+                                route.providerId,
+                                container.repository,
+                                container.preferencesRepository
+                            )
+                        )
+                        ModelsScreen(
                             viewModel = vm,
                             onBack = { navController.popBackStack() }
                         )

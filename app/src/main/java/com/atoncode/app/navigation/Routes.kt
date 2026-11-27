@@ -28,3 +28,10 @@ data object ProvidersRoute
 
 @Serializable
 data class ProviderDetailRoute(val providerId: String)
+
+@Serializable
+data class AddProviderRoute(val presetId: String? = null)
+
+@Serializable
+data class ModelsRoute(val providerId: String? = null)
+
