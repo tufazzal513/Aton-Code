@@ -12,6 +12,7 @@ import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
+import com.atoncode.app.domain.model.TerminalApprovalMode
 import com.atoncode.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -33,7 +34,14 @@ data class UserPreferences(
     val defaultModelId: String = "",
     val contextCompactionLimit: Int = 24,
     val contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
-    val permissionMode: PermissionMode = PermissionMode.ASK_EVERY_TIME
+    val permissionMode: PermissionMode = PermissionMode.ASK_EVERY_TIME,
+    val terminalDefaultWorkingDir: String = "",
+    val terminalTimeoutSeconds: Int = 30,
+    val terminalOutputLineLimit: Int = 1000,
+    val terminalHistoryEnabled: Boolean = true,
+    val terminalApprovalMode: TerminalApprovalMode = TerminalApprovalMode.ASK_EVERY_TIME,
+    val terminalAutoScroll: Boolean = true,
+    val terminalFontSizeSp: Int = 13
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -54,6 +62,13 @@ class UserPreferencesRepository(private val context: Context) {
         val CONTEXT_LIMIT = intPreferencesKey("context_compaction_limit")
         val CONTEXT_STRATEGY = stringPreferencesKey("context_strategy")
         val PERMISSION_MODE = stringPreferencesKey("permission_mode")
+        val TERMINAL_DEFAULT_DIR = stringPreferencesKey("terminal_default_working_dir")
+        val TERMINAL_TIMEOUT_SEC = intPreferencesKey("terminal_timeout_seconds")
+        val TERMINAL_LINE_LIMIT = intPreferencesKey("terminal_output_line_limit")
+        val TERMINAL_HISTORY_ENABLED = booleanPreferencesKey("terminal_history_enabled")
+        val TERMINAL_APPROVAL_MODE = stringPreferencesKey("terminal_approval_mode")
+        val TERMINAL_AUTO_SCROLL = booleanPreferencesKey("terminal_auto_scroll")
+        val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_sp")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.atonDataStore.data.map { prefs ->
@@ -72,7 +87,14 @@ class UserPreferencesRepository(private val context: Context) {
             defaultModelId = prefs[Keys.DEFAULT_MODEL_ID] ?: "",
             contextCompactionLimit = prefs[Keys.CONTEXT_LIMIT] ?: 24,
             contextStrategy = prefs[Keys.CONTEXT_STRATEGY]?.let { runCatching { ContextStrategy.valueOf(it) }.getOrNull() } ?: ContextStrategy.SLIDING_WINDOW,
-            permissionMode = prefs[Keys.PERMISSION_MODE]?.let { runCatching { PermissionMode.valueOf(it) }.getOrNull() } ?: PermissionMode.ASK_EVERY_TIME
+            permissionMode = prefs[Keys.PERMISSION_MODE]?.let { runCatching { PermissionMode.valueOf(it) }.getOrNull() } ?: PermissionMode.ASK_EVERY_TIME,
+            terminalDefaultWorkingDir = prefs[Keys.TERMINAL_DEFAULT_DIR] ?: "",
+            terminalTimeoutSeconds = (prefs[Keys.TERMINAL_TIMEOUT_SEC] ?: 30).coerceIn(5, 300),
+            terminalOutputLineLimit = (prefs[Keys.TERMINAL_LINE_LIMIT] ?: 1000).coerceIn(100, 5000),
+            terminalHistoryEnabled = prefs[Keys.TERMINAL_HISTORY_ENABLED] ?: true,
+            terminalApprovalMode = prefs[Keys.TERMINAL_APPROVAL_MODE]?.let { runCatching { TerminalApprovalMode.valueOf(it) }.getOrNull() } ?: TerminalApprovalMode.ASK_EVERY_TIME,
+            terminalAutoScroll = prefs[Keys.TERMINAL_AUTO_SCROLL] ?: true,
+            terminalFontSizeSp = (prefs[Keys.TERMINAL_FONT_SIZE] ?: 13).coerceIn(10, 22)
         )
     }
 
@@ -129,5 +151,33 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setPermissionMode(mode: PermissionMode) {
         context.atonDataStore.edit { it[Keys.PERMISSION_MODE] = mode.name }
+    }
+
+    suspend fun setTerminalDefaultWorkingDir(path: String) {
+        context.atonDataStore.edit { it[Keys.TERMINAL_DEFAULT_DIR] = path.trim() }
+    }
+
+    suspend fun setTerminalTimeoutSeconds(seconds: Int) {
+        context.atonDataStore.edit { it[Keys.TERMINAL_TIMEOUT_SEC] = seconds.coerceIn(5, 300) }
+    }
+
+    suspend fun setTerminalOutputLineLimit(limit: Int) {
+        context.atonDataStore.edit { it[Keys.TERMINAL_LINE_LIMIT] = limit.coerceIn(100, 5000) }
+    }
+
+    suspend fun setTerminalHistoryEnabled(enabled: Boolean) {
+        context.atonDataStore.edit { it[Keys.TERMINAL_HISTORY_ENABLED] = enabled }
+    }
+
+    suspend fun setTerminalApprovalMode(mode: TerminalApprovalMode) {
+        context.atonDataStore.edit { it[Keys.TERMINAL_APPROVAL_MODE] = mode.name }
+    }
+
+    suspend fun setTerminalAutoScroll(enabled: Boolean) {
+        context.atonDataStore.edit { it[Keys.TERMINAL_AUTO_SCROLL] = enabled }
+    }
+
+    suspend fun setTerminalFontSizeSp(sizeSp: Int) {
+        context.atonDataStore.edit { it[Keys.TERMINAL_FONT_SIZE] = sizeSp.coerceIn(10, 22) }
     }
 }

@@ -88,6 +88,32 @@ enum class PermissionDecision(val label: String) {
     DENY("Deny")
 }
 
+enum class CommandRiskLevel(val label: String, val severityOrder: Int) {
+    SAFE("Safe", 0),
+    LOW_RISK("Low Risk", 1),
+    MODERATE_RISK("Moderate Risk", 2),
+    HIGH_RISK("High Risk", 3),
+    BLOCKED("Blocked", 4)
+}
+
+enum class TerminalCommandCategory(val label: String, val description: String) {
+    READ_ONLY("Read-only commands", "Inspect directories, files, environment, and search output"),
+    FILE_MODIFICATION("File & directory modification", "Create, copy, move, or modify files and folders"),
+    PACKAGE_INSTALL("Package installation", "Install or update software packages or dependencies"),
+    NETWORK("Network commands", "Perform network transfers, sockets, or remote connections"),
+    GIT("Git commands", "Inspect or modify Git repositories"),
+    BUILD("Build & runtime tools", "Run build tools, compilers, tests, or script runtimes"),
+    SYSTEM_MODIFICATION("System modification", "Modify permissions, processes, or system state"),
+    DESTRUCTIVE("Destructive commands", "Delete files/directories or irreversibly alter state")
+}
+
+enum class TerminalApprovalMode(val label: String, val description: String) {
+    ASK_EVERY_TIME("Ask Every Time", "Prompt before running any terminal command."),
+    ALLOW_SAFE_COMMANDS("Allow Safe Commands", "Auto-allow verified read-only Safe/Low-Risk commands; prompt for all others."),
+    ALLOW_APPROVED_CATEGORIES("Allow Approved Categories", "Auto-allow categories marked Always Allow; still prompt for High-Risk, Destructive, Network, and Package commands."),
+    MANUAL_APPROVAL_ONLY("Manual Approval Only", "Always require manual approval for every command regardless of category rules.")
+}
+
 enum class FileSortOrder(val label: String) {
     NAME_ASC("Name (A–Z)"),
     DATE_DESC("Date (Newest)"),

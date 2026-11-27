@@ -330,3 +330,24 @@ interface SkillDao {
     @Query("DELETE FROM skills WHERE id = :id")
     suspend fun deleteById(id: String)
 }
+
+@Dao
+interface TerminalHistoryDao {
+    @Query("SELECT * FROM terminal_history ORDER BY startedAt DESC LIMIT 200")
+    fun observeAll(): Flow<List<TerminalHistoryEntity>>
+
+    @Query("SELECT * FROM terminal_history WHERE terminalSessionId = :terminalSessionId ORDER BY startedAt DESC LIMIT 100")
+    fun observeForSession(terminalSessionId: String): Flow<List<TerminalHistoryEntity>>
+
+    @Query("SELECT * FROM terminal_history ORDER BY startedAt DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 100): List<TerminalHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: TerminalHistoryEntity)
+
+    @Query("DELETE FROM terminal_history WHERE terminalSessionId = :terminalSessionId")
+    suspend fun deleteForSession(terminalSessionId: String)
+
+    @Query("DELETE FROM terminal_history")
+    suspend fun clearAll()
+}

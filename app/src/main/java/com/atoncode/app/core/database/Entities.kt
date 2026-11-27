@@ -235,3 +235,32 @@ data class SkillEntity(
     val instructions: String,
     val isEnabled: Boolean = true
 )
+
+object TerminalExecutionStatus {
+    const val RUNNING = "RUNNING"
+    const val COMPLETED = "COMPLETED"
+    const val FAILED = "FAILED"
+    const val TIMED_OUT = "TIMED_OUT"
+    const val CANCELLED = "CANCELLED"
+    const val DENIED = "DENIED"
+    const val BLOCKED = "BLOCKED"
+    const val UNAVAILABLE = "UNAVAILABLE"
+}
+
+@Entity(tableName = "terminal_history")
+data class TerminalHistoryEntity(
+    @PrimaryKey val id: String,
+    val terminalSessionId: String,
+    val projectId: String? = null,
+    val commandText: String,
+    val workingDirectory: String,
+    val startedAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null,
+    val exitCode: Int? = null,
+    val status: String = TerminalExecutionStatus.RUNNING,
+    val riskLevel: String,
+    val commandCategory: String,
+    val approvalRequired: Boolean = false,
+    val approvalDecision: String? = null,
+    val outputSummary: String = ""
+)

@@ -28,9 +28,10 @@ import kotlinx.coroutines.launch
         PermissionRuleEntity::class,
         McpServerEntity::class,
         CustomCommandEntity::class,
-        SkillEntity::class
+        SkillEntity::class,
+        TerminalHistoryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AtonDatabase : RoomDatabase() {
@@ -48,6 +49,7 @@ abstract class AtonDatabase : RoomDatabase() {
     abstract fun mcpServerDao(): McpServerDao
     abstract fun customCommandDao(): CustomCommandDao
     abstract fun skillDao(): SkillDao
+    abstract fun terminalHistoryDao(): TerminalHistoryDao
 
     companion object {
         @Volatile
@@ -184,6 +186,34 @@ abstract class AtonDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS terminal_history (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        terminalSessionId TEXT NOT NULL,
+                        projectId TEXT,
+                        commandText TEXT NOT NULL,
+                        workingDirectory TEXT NOT NULL,
+                        startedAt INTEGER NOT NULL,
+                        completedAt INTEGER,
+                        exitCode INTEGER,
+                        status TEXT NOT NULL,
+                        riskLevel TEXT NOT NULL,
+                        commandCategory TEXT NOT NULL,
+                        approvalRequired INTEGER NOT NULL,
+                        approvalDecision TEXT,
+                        outputSummary TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "UPDATE permission_rules SET decision = 'ALLOW_ONCE' WHERE id = 'global_exec' AND decision = 'DENY'"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AtonDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
@@ -196,7 +226,7 @@ abstract class AtonDatabase : RoomDatabase() {
                 AtonDatabase::class.java,
                 "aton_code.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -250,7 +280,7 @@ abstract class AtonDatabase : RoomDatabase() {
                 PermissionRuleEntity("global_write", PermissionCategory.WRITE_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_rename", PermissionCategory.RENAME_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_delete", PermissionCategory.DELETE_FILES.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
-                PermissionRuleEntity("global_exec", PermissionCategory.EXECUTE_COMMANDS.name, "GLOBAL", PermissionDecision.DENY.name),
+                PermissionRuleEntity("global_exec", PermissionCategory.EXECUTE_COMMANDS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_ext", PermissionCategory.EXTERNAL_FILES.name, "GLOBAL", PermissionDecision.DENY.name),
                 PermissionRuleEntity("global_net", PermissionCategory.NETWORK_REQUESTS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_mcp", PermissionCategory.MCP_TOOLS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name)
