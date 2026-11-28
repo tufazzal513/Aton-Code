@@ -6,6 +6,8 @@ import com.atoncode.app.core.database.AgentTaskEntity
 import com.atoncode.app.core.database.FileChangeEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
 import com.atoncode.app.core.files.ProjectStorageOperations
+import com.atoncode.app.core.terminal.TerminalApprovalDecision
+import com.atoncode.app.core.terminal.TerminalApprovalRequest
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.PermissionCategory
 import com.atoncode.app.domain.model.PermissionDecision
@@ -65,7 +67,8 @@ data class AgentExecutionContext(
     val maxToolCalls: Int = 40,
     val toolTimeoutMs: Long = 15_000L,
     val autoFallbackEnabled: Boolean = true,
-    val maxHistoryMessages: Int = 24
+    val maxHistoryMessages: Int = 24,
+    val terminalApprovalRequester: (suspend (TerminalApprovalRequest) -> TerminalApprovalDecision)? = null
 )
 
 interface AgentTool {

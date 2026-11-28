@@ -35,3 +35,10 @@ data class AddProviderRoute(val presetId: String? = null)
 @Serializable
 data class ModelsRoute(val providerId: String? = null)
 
+@Serializable
+data class TerminalRoute(
+    val projectId: String? = null,
+    val sessionId: String? = null,
+    val workingDirectory: String? = null
+)
+

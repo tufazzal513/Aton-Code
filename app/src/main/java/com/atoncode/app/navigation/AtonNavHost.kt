@@ -58,6 +58,8 @@ import com.atoncode.app.feature.sessions.SessionsScreen
 import com.atoncode.app.feature.sessions.SessionsViewModel
 import com.atoncode.app.feature.settings.SettingsScreen
 import com.atoncode.app.feature.settings.SettingsViewModel
+import com.atoncode.app.feature.terminal.TerminalScreen
+import com.atoncode.app.feature.terminal.TerminalViewModel
 
 private data class TopLevelTab(
     val route: Any,
@@ -210,6 +212,9 @@ fun AtonNavHost(
                             },
                             onOpenSession = { sessionId ->
                                 navController.navigate(SessionDetailRoute(sessionId))
+                            },
+                            onOpenTerminal = { projectId ->
+                                navController.navigate(TerminalRoute(projectId = projectId))
                             }
                         )
                     }
@@ -245,6 +250,9 @@ fun AtonNavHost(
                             },
                             onStartSession = { sessionId ->
                                 navController.navigate(SessionDetailRoute(sessionId))
+                            },
+                            onOpenTerminal = { projectId ->
+                                navController.navigate(TerminalRoute(projectId = projectId))
                             }
                         )
                     }
@@ -264,6 +272,9 @@ fun AtonNavHost(
                             },
                             onOpenModels = { providerId ->
                                 navController.navigate(ModelsRoute(providerId))
+                            },
+                            onOpenTerminal = {
+                                navController.navigate(TerminalRoute())
                             }
                         )
                     }
@@ -281,7 +292,10 @@ fun AtonNavHost(
                             viewModel = vm,
                             onBack = { navController.popBackStack() },
                             onOpenProviders = { navController.navigate(ProvidersRoute) },
-                            onOpenModels = { providerId -> navController.navigate(ModelsRoute(providerId)) }
+                            onOpenModels = { providerId -> navController.navigate(ModelsRoute(providerId)) },
+                            onOpenTerminal = { projectId ->
+                                navController.navigate(TerminalRoute(projectId = projectId))
+                            }
                         )
                     }
 
@@ -299,7 +313,27 @@ fun AtonNavHost(
                             onBack = { navController.popBackStack() },
                             onOpenProjectInfo = { projectId ->
                                 navController.navigate(ProjectInfoRoute(projectId))
+                            },
+                            onOpenTerminal = { projectId ->
+                                navController.navigate(TerminalRoute(projectId = projectId))
                             }
+                        )
+                    }
+
+                    composable<TerminalRoute> { entry ->
+                        val route = entry.toRoute<TerminalRoute>()
+                        val vm: TerminalViewModel = viewModel(
+                            factory = TerminalViewModel.Factory(
+                                initialProjectId = route.projectId,
+                                initialSessionId = route.sessionId,
+                                initialWorkingDirectory = route.workingDirectory,
+                                repository = container.repository,
+                                preferencesRepository = container.preferencesRepository
+                            )
+                        )
+                        TerminalScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

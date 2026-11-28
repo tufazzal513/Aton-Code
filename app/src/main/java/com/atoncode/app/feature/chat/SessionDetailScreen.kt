@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -84,6 +85,7 @@ fun SessionDetailScreen(
     onBack: () -> Unit,
     onOpenProviders: () -> Unit,
     onOpenModels: (String) -> Unit,
+    onOpenTerminal: (projectId: String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -222,6 +224,16 @@ fun SessionDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { onOpenTerminal(session?.projectId) },
+                        modifier = Modifier.testTag("top_bar_terminal_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = "Open Terminal",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(
                         onClick = { showContextDialog = true },
                         modifier = Modifier.testTag("top_bar_context_button")

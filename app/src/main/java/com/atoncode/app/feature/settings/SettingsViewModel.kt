@@ -19,6 +19,7 @@ import com.atoncode.app.domain.model.PermissionCategory
 import com.atoncode.app.domain.model.PermissionDecision
 import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
+import com.atoncode.app.domain.model.TerminalApprovalMode
 import com.atoncode.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -191,6 +192,53 @@ class SettingsViewModel(
             )
         }
     }
+
+    fun saveTerminalSettings(
+        defaultWorkingDir: String,
+        approvalMode: TerminalApprovalMode,
+        timeoutSeconds: Int,
+        outputLineLimit: Int,
+        fontSizeSp: Int,
+        historyEnabled: Boolean,
+        autoScroll: Boolean
+    ) {
+        viewModelScope.launch {
+            val trimmedDir = defaultWorkingDir.trim()
+            if (trimmedDir.isNotEmpty()) {
+                val validation = repository.terminalEngine.validateCustomDefaultDirectory(trimmedDir)
+                if (validation.isFailure) {
+                    asyncState.value = asyncState.value.copy(
+                        second = validation.exceptionOrNull()?.message ?: "Invalid terminal working directory"
+                    )
+                    return@launch
+                }
+            }
+            preferencesRepository.setTerminalDefaultWorkingDir(trimmedDir)
+            preferencesRepository.setTerminalApprovalMode(approvalMode)
+            preferencesRepository.setTerminalTimeoutSeconds(timeoutSeconds)
+            preferencesRepository.setTerminalOutputLineLimit(outputLineLimit)
+            preferencesRepository.setTerminalFontSizeSp(fontSizeSp)
+            preferencesRepository.setTerminalHistoryEnabled(historyEnabled)
+            preferencesRepository.setTerminalAutoScroll(autoScroll)
+            asyncState.value = asyncState.value.copy(second = "Terminal settings saved")
+        }
+    }
+
+    fun resetTerminalDefaults() {
+        viewModelScope.launch {
+            preferencesRepository.setTerminalDefaultWorkingDir("")
+            preferencesRepository.setTerminalApprovalMode(TerminalApprovalMode.ASK_EVERY_TIME)
+            preferencesRepository.setTerminalTimeoutSeconds(30)
+            preferencesRepository.setTerminalOutputLineLimit(1000)
+            preferencesRepository.setTerminalFontSizeSp(13)
+            preferencesRepository.setTerminalHistoryEnabled(true)
+            preferencesRepository.setTerminalAutoScroll(true)
+            asyncState.value = asyncState.value.copy(second = "Terminal settings reset to defaults")
+        }
+    }
+
+    fun defaultTerminalWorkspacePath(): String =
+        repository.terminalEngine.defaultWorkspaceDir().absolutePath
 
     fun saveCustomCommand(id: String?, name: String, description: String, instructions: String, enabled: Boolean) {
         viewModelScope.launch {

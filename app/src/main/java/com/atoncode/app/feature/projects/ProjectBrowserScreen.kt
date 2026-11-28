@@ -87,6 +87,7 @@ fun ProjectBrowserScreen(
     viewModel: ProjectBrowserViewModel,
     onBack: () -> Unit,
     onOpenProjectInfo: (String) -> Unit,
+    onOpenTerminal: (projectId: String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -265,6 +266,12 @@ fun ProjectBrowserScreen(
                             Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Create folder")
                         }
                         uiState.project?.let { proj ->
+                            IconButton(
+                                onClick = { onOpenTerminal(proj.id) },
+                                modifier = Modifier.testTag("explorer_terminal_button")
+                            ) {
+                                Icon(Icons.Rounded.Terminal, contentDescription = "Open Terminal")
+                            }
                             IconButton(onClick = { onOpenProjectInfo(proj.id) }) {
                                 Icon(Icons.Rounded.Info, contentDescription = "Project information")
                             }

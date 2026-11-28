@@ -8,6 +8,7 @@ import com.atoncode.app.core.database.AgentTaskStatus
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.MessageStatus
 import com.atoncode.app.core.files.ProjectStorageOperations
+import com.atoncode.app.core.terminal.TerminalEngine
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionDecision
@@ -36,9 +37,10 @@ class AgentRunManager(
     private val adapterRegistry: ProviderAdapterRegistry,
     private val storageResolver: suspend (projectId: String) -> ProjectStorageOperations?,
     private val keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager(),
+    private val terminalEngine: TerminalEngine? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
-    val toolRegistry = AgentToolRegistry()
+    val toolRegistry = AgentToolRegistry(terminalEngine = terminalEngine)
     val permissionManager = AgentPermissionManager(
         rulesProvider = { store.getPermissionRules() },
         ruleSaver = { store.upsertPermissionRule(it) }
@@ -160,6 +162,7 @@ class AgentRunManager(
 
     fun stopAgent(sessionId: String) {
         activeJobs.remove(sessionId)?.cancel()
+        terminalEngine?.stopProcessesForAgentSession(sessionId)
         pendingApprovals.entries
             .filter { entry ->
                 _agentStates.value[sessionId]?.pendingApproval?.approvalId == entry.key

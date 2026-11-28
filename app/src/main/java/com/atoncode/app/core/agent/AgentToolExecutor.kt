@@ -1,15 +1,21 @@
 package com.atoncode.app.core.agent
 
 import com.atoncode.app.core.ai.ProviderToolCall
-import com.atoncode.app.core.database.PermissionRuleEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
+import com.atoncode.app.core.terminal.TerminalApprovalDecision
+import com.atoncode.app.core.terminal.TerminalApprovalRequest
+import com.atoncode.app.domain.model.AgentMode
+import com.atoncode.app.domain.model.CommandRiskLevel
 import com.atoncode.app.domain.model.PermissionCategory
 import com.atoncode.app.domain.model.PermissionDecision
+import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ToolExecutionStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.util.UUID
 
 data class ToolExecutionSessionState(
@@ -24,7 +30,7 @@ data class ToolExecutionSessionState(
  * Mediates every tool invocation with:
  * - Registry lookup & strict JSON argument validation
  * - Path safety & Plan Mode enforcement
- * - AgentPermissionManager policy + interactive approval suspension with diff preview
+ * - AgentPermissionManager / TerminalPermissionManager policy & interactive approval suspension
  * - Per-tool execution timeout & Room persistence of ToolExecutionEntity + FileChangeEntity
  */
 class AgentToolExecutor(
@@ -151,98 +157,166 @@ class AgentToolExecutor(
         store.upsertToolExecution(currentExec)
         onEvent(AgentEvent.ToolStarted(currentExec))
 
-        val eval = permissionManager.evaluate(
-            tool = tool,
-            targetPaths = targetPaths,
-            agentMode = context.agentMode,
-            permissionMode = context.permissionMode,
-            projectId = context.projectId,
-            sessionApprovedCategories = sessionState.sessionApprovedCategories,
-            mutatedFilesInTaskCount = sessionState.modifiedFiles.size
-        )
-
         var recordedDecision: PermissionDecision? = null
+        var effectiveContext = context
 
-        if (eval.outcome == PermissionCheckOutcome.DENY) {
-            val deniedExec = currentExec.copy(
-                status = ToolExecutionStatus.DENIED.name,
-                errorMessage = eval.reason,
-                approvalDecision = PermissionDecision.DENY.name,
-                durationMs = System.currentTimeMillis() - startedAt,
-                completedAt = System.currentTimeMillis()
-            )
-            store.upsertToolExecution(deniedExec)
-            onEvent(AgentEvent.ToolFinished(deniedExec))
-            sessionState.failedOperations++
-            return AgentToolResult(tool.name, false, summary, "", targetPath = primaryPath, errorMessage = eval.reason)
-        }
-
-        if (eval.outcome == PermissionCheckOutcome.REQUIRE_APPROVAL) {
-            val diffPreview = runCatching { tool.previewDiff(parsedArgs, context) }.getOrNull()
-            val approvalId = UUID.randomUUID().toString()
-            val waitingExec = currentExec.copy(status = ToolExecutionStatus.WAITING_APPROVAL.name)
-            store.upsertToolExecution(waitingExec)
-            currentExec = waitingExec
-
-            val approvalRequest = PendingApprovalRequest(
-                approvalId = approvalId,
-                sessionId = context.sessionId,
-                taskId = context.taskId,
-                toolName = tool.name,
-                category = eval.category,
-                actionSummary = summary,
-                targetPaths = targetPaths,
-                diffPreview = diffPreview,
-                isSensitivePath = eval.isSensitivePath,
-                isBulkOperation = eval.isBulkOperation,
-                allowAlwaysOption = !eval.isSensitivePath && tool.operationKind != ToolOperationKind.DELETE
-            )
-            onEvent(AgentEvent.ApprovalRequested(approvalRequest))
-
-            val decision = approvalRequester(approvalRequest)
-            recordedDecision = decision
-            onEvent(AgentEvent.ApprovalResolved(approvalId, decision))
-
-            if (decision == PermissionDecision.DENY) {
+        if (tool.operationKind == ToolOperationKind.COMMAND) {
+            val commandDenyReason = evaluateCommandGate(context)
+            if (commandDenyReason != null) {
                 val deniedExec = currentExec.copy(
                     status = ToolExecutionStatus.DENIED.name,
-                    errorMessage = "User denied permission for ${eval.category.label}.",
-                    approvalDecision = decision.name,
+                    errorMessage = commandDenyReason,
+                    approvalDecision = PermissionDecision.DENY.name,
                     durationMs = System.currentTimeMillis() - startedAt,
                     completedAt = System.currentTimeMillis()
                 )
                 store.upsertToolExecution(deniedExec)
                 onEvent(AgentEvent.ToolFinished(deniedExec))
                 sessionState.failedOperations++
-                return AgentToolResult(
-                    toolName = tool.name,
-                    isSuccess = false,
-                    summary = summary,
-                    outputText = "",
-                    targetPath = primaryPath,
-                    errorMessage = "User denied approval for $summary."
-                )
+                return AgentToolResult(tool.name, false, summary, "", targetPath = primaryPath, errorMessage = commandDenyReason)
             }
 
-            if (decision == PermissionDecision.ALWAYS_ALLOW && approvalRequest.allowAlwaysOption) {
-                sessionState.sessionApprovedCategories.add(eval.category)
-                permissionManager.persistRuleDecision(
-                    category = eval.category,
-                    scope = context.projectId ?: "GLOBAL",
-                    decision = PermissionDecision.ALWAYS_ALLOW
-                )
-            }
+            if (effectiveContext.terminalApprovalRequester == null) {
+                val bridgedRequester: suspend (TerminalApprovalRequest) -> TerminalApprovalDecision = { termReq ->
+                    val approvalId = termReq.approvalId
+                    val waitingExec = currentExec.copy(status = ToolExecutionStatus.WAITING_APPROVAL.name)
+                    store.upsertToolExecution(waitingExec)
+                    currentExec = waitingExec
 
-            currentExec = currentExec.copy(
-                status = initialStatus.name,
-                approvalDecision = decision.name
+                    val pendingReq = PendingApprovalRequest(
+                        approvalId = approvalId,
+                        sessionId = context.sessionId,
+                        taskId = context.taskId,
+                        toolName = tool.name,
+                        category = PermissionCategory.EXECUTE_COMMANDS,
+                        actionSummary = "${termReq.category.label} [${termReq.riskLevel.label}]: ${termReq.sanitizedCommand}\n${termReq.reason}",
+                        targetPaths = listOf(termReq.workingDirectory),
+                        diffPreview = null,
+                        isSensitivePath = termReq.riskLevel == CommandRiskLevel.HIGH_RISK ||
+                            termReq.riskLevel == CommandRiskLevel.BLOCKED,
+                        isBulkOperation = false,
+                        allowAlwaysOption = termReq.allowAlwaysOption
+                    )
+                    onEvent(AgentEvent.ApprovalRequested(pendingReq))
+                    val decision = approvalRequester(pendingReq)
+                    recordedDecision = decision
+                    onEvent(AgentEvent.ApprovalResolved(approvalId, decision))
+
+                    currentExec = currentExec.copy(
+                        status = initialStatus.name,
+                        approvalDecision = decision.name
+                    )
+                    store.upsertToolExecution(currentExec)
+
+                    when (decision) {
+                        PermissionDecision.ALLOW_ONCE -> TerminalApprovalDecision.ALLOW_ONCE
+                        PermissionDecision.ALWAYS_ALLOW ->
+                            if (termReq.allowAlwaysOption) TerminalApprovalDecision.ALLOW_CATEGORY_ALWAYS
+                            else TerminalApprovalDecision.ALLOW_ONCE
+                        PermissionDecision.DENY -> TerminalApprovalDecision.REJECT
+                    }
+                }
+                effectiveContext = context.copy(terminalApprovalRequester = bridgedRequester)
+            }
+        } else {
+            val eval = permissionManager.evaluate(
+                tool = tool,
+                targetPaths = targetPaths,
+                agentMode = context.agentMode,
+                permissionMode = context.permissionMode,
+                projectId = context.projectId,
+                sessionApprovedCategories = sessionState.sessionApprovedCategories,
+                mutatedFilesInTaskCount = sessionState.modifiedFiles.size
             )
-            store.upsertToolExecution(currentExec)
+
+            if (eval.outcome == PermissionCheckOutcome.DENY) {
+                val deniedExec = currentExec.copy(
+                    status = ToolExecutionStatus.DENIED.name,
+                    errorMessage = eval.reason,
+                    approvalDecision = PermissionDecision.DENY.name,
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    completedAt = System.currentTimeMillis()
+                )
+                store.upsertToolExecution(deniedExec)
+                onEvent(AgentEvent.ToolFinished(deniedExec))
+                sessionState.failedOperations++
+                return AgentToolResult(tool.name, false, summary, "", targetPath = primaryPath, errorMessage = eval.reason)
+            }
+
+            if (eval.outcome == PermissionCheckOutcome.REQUIRE_APPROVAL) {
+                val diffPreview = runCatching { tool.previewDiff(parsedArgs, context) }.getOrNull()
+                val approvalId = UUID.randomUUID().toString()
+                val waitingExec = currentExec.copy(status = ToolExecutionStatus.WAITING_APPROVAL.name)
+                store.upsertToolExecution(waitingExec)
+                currentExec = waitingExec
+
+                val approvalRequest = PendingApprovalRequest(
+                    approvalId = approvalId,
+                    sessionId = context.sessionId,
+                    taskId = context.taskId,
+                    toolName = tool.name,
+                    category = eval.category,
+                    actionSummary = summary,
+                    targetPaths = targetPaths,
+                    diffPreview = diffPreview,
+                    isSensitivePath = eval.isSensitivePath,
+                    isBulkOperation = eval.isBulkOperation,
+                    allowAlwaysOption = !eval.isSensitivePath && tool.operationKind != ToolOperationKind.DELETE
+                )
+                onEvent(AgentEvent.ApprovalRequested(approvalRequest))
+
+                val decision = approvalRequester(approvalRequest)
+                recordedDecision = decision
+                onEvent(AgentEvent.ApprovalResolved(approvalId, decision))
+
+                if (decision == PermissionDecision.DENY) {
+                    val deniedExec = currentExec.copy(
+                        status = ToolExecutionStatus.DENIED.name,
+                        errorMessage = "User denied permission for ${eval.category.label}.",
+                        approvalDecision = decision.name,
+                        durationMs = System.currentTimeMillis() - startedAt,
+                        completedAt = System.currentTimeMillis()
+                    )
+                    store.upsertToolExecution(deniedExec)
+                    onEvent(AgentEvent.ToolFinished(deniedExec))
+                    sessionState.failedOperations++
+                    return AgentToolResult(
+                        toolName = tool.name,
+                        isSuccess = false,
+                        summary = summary,
+                        outputText = "",
+                        targetPath = primaryPath,
+                        errorMessage = "User denied approval for $summary."
+                    )
+                }
+
+                if (decision == PermissionDecision.ALWAYS_ALLOW && approvalRequest.allowAlwaysOption) {
+                    sessionState.sessionApprovedCategories.add(eval.category)
+                    permissionManager.persistRuleDecision(
+                        category = eval.category,
+                        scope = context.projectId ?: "GLOBAL",
+                        decision = PermissionDecision.ALWAYS_ALLOW
+                    )
+                }
+
+                currentExec = currentExec.copy(
+                    status = initialStatus.name,
+                    approvalDecision = decision.name
+                )
+                store.upsertToolExecution(currentExec)
+            }
+        }
+
+        val executionTimeoutMs = if (tool.operationKind == ToolOperationKind.COMMAND) {
+            val requestedSec = ((parsedArgs["timeoutSeconds"] as? JsonPrimitive)?.intOrNull ?: 300).coerceIn(5, 300)
+            maxOf(context.toolTimeoutMs, (requestedSec * 1000L) + 15_000L)
+        } else {
+            context.toolTimeoutMs
         }
 
         return try {
-            val toolResult = withTimeout(context.toolTimeoutMs) {
-                tool.execute(parsedArgs, context)
+            val toolResult = withTimeout(executionTimeoutMs) {
+                tool.execute(parsedArgs, effectiveContext)
             }
             val finishedAt = System.currentTimeMillis()
             val persistedChange = toolResult.fileChange?.also { change ->
@@ -306,6 +380,26 @@ class AgentToolExecutor(
                 durationMs = finishedAt - startedAt
             )
         }
+    }
+
+    private suspend fun evaluateCommandGate(context: AgentExecutionContext): String? {
+        if (context.agentMode == AgentMode.PLAN) {
+            return "Plan Mode is read-only and blocks terminal command execution."
+        }
+        if (context.permissionMode == PermissionMode.ALLOW_READ_ONLY) {
+            return "Permission mode is set to Read Only; executing terminal commands is blocked."
+        }
+        val rules = store.getPermissionRules()
+        val projectRule = context.projectId?.let { pid ->
+            rules.firstOrNull { it.scope == pid && it.category == PermissionCategory.EXECUTE_COMMANDS.name }
+        }
+        val effective = projectRule ?: rules.firstOrNull {
+            it.scope == "GLOBAL" && it.category == PermissionCategory.EXECUTE_COMMANDS.name
+        }
+        if (effective?.decision == PermissionDecision.DENY.name) {
+            return "Execute Commands is explicitly denied by your permission rules."
+        }
+        return null
     }
 
     companion object {

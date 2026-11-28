@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -77,6 +78,7 @@ fun ProjectsScreen(
     onOpenProjectInfo: (String) -> Unit,
     onOpenImportProject: () -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenTerminal: (projectId: String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -104,6 +106,15 @@ fun ProjectsScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { onOpenTerminal(null) },
+                        modifier = Modifier.testTag("projects_terminal_action")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = "Open Terminal"
+                        )
+                    }
                     IconButton(
                         onClick = onOpenImportProject,
                         modifier = Modifier.testTag("import_project_action")
@@ -238,6 +249,14 @@ fun ProjectsScreen(
                                         expanded = menuOpen,
                                         onDismissRequest = { menuOpen = false }
                                     ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open Terminal") },
+                                            leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                                            onClick = {
+                                                menuOpen = false
+                                                onOpenTerminal(project.id)
+                                            }
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("Project Info") },
                                             leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },

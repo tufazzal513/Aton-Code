@@ -32,6 +32,16 @@ import com.atoncode.app.core.files.ProjectFileManager
 import com.atoncode.app.core.files.ProjectStorageOperations
 import com.atoncode.app.core.files.SafProjectStorageBackend
 import com.atoncode.app.core.security.SecureKeyStore
+import com.atoncode.app.core.terminal.AndroidShellBackend
+import com.atoncode.app.core.terminal.RoomTerminalHistoryStore
+import com.atoncode.app.core.terminal.TerminalBackend
+import com.atoncode.app.core.terminal.TerminalEngine
+import com.atoncode.app.core.terminal.TerminalEngineConfig
+import com.atoncode.app.core.terminal.TerminalHistoryRepository
+import com.atoncode.app.core.terminal.TerminalPermissionManager
+import com.atoncode.app.core.terminal.TerminalProcessManager
+import com.atoncode.app.core.terminal.TerminalSessionManager
+import com.atoncode.app.core.database.TerminalHistoryEntity
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ApiProtocol
 import com.atoncode.app.domain.model.ConnectionStatus
@@ -40,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 class AtonRepository(
@@ -47,7 +58,11 @@ class AtonRepository(
     private val keyStore: SecureKeyStore,
     private val fileManager: ProjectFileManager,
     private val adapterRegistry: ProviderAdapterRegistry = ProviderAdapterRegistry(),
-    private val keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager()
+    private val keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager(),
+    appFilesDir: File = File(System.getProperty("java.io.tmpdir") ?: "/tmp", "aton_files"),
+    appCacheDir: File = File(System.getProperty("java.io.tmpdir") ?: "/tmp", "aton_cache"),
+    terminalBackend: TerminalBackend = AndroidShellBackend(),
+    terminalConfigProvider: suspend () -> TerminalEngineConfig = { TerminalEngineConfig() }
 ) {
     val chatRepository: ChatRepository = ChatRepository(
         db = db,
@@ -56,13 +71,40 @@ class AtonRepository(
         keySelectionManager = keySelectionManager
     )
 
+    val terminalHistoryStore: RoomTerminalHistoryStore = RoomTerminalHistoryStore(db)
+    val terminalHistoryRepository: TerminalHistoryRepository = TerminalHistoryRepository(terminalHistoryStore)
+    val terminalPermissionManager: TerminalPermissionManager = TerminalPermissionManager(
+        rulesProvider = { terminalHistoryStore.getPermissionRules() },
+        ruleSaver = { terminalHistoryStore.upsertPermissionRule(it) }
+    )
+    val terminalProcessManager: TerminalProcessManager = TerminalProcessManager()
+    val terminalSessionManager: TerminalSessionManager = TerminalSessionManager()
+    val terminalEngine: TerminalEngine = TerminalEngine(
+        appFilesDir = appFilesDir,
+        appCacheDir = appCacheDir,
+        backend = terminalBackend,
+        permissionManager = terminalPermissionManager,
+        processManager = terminalProcessManager,
+        historyRepository = terminalHistoryRepository,
+        historyStore = terminalHistoryStore,
+        sessionManager = terminalSessionManager,
+        configProvider = terminalConfigProvider
+    )
+
     val agentRunManager: AgentRunManager = AgentRunManager(
         store = RoomAgentStore(db),
         secretRetriever = { keyId -> keyStore.retrieveSecret(keyId) },
         adapterRegistry = adapterRegistry,
         storageResolver = { projectId -> resolveProjectStorage(projectId) },
-        keySelectionManager = keySelectionManager
+        keySelectionManager = keySelectionManager,
+        terminalEngine = terminalEngine
     )
+
+    // Terminal History
+    val terminalHistory: Flow<List<TerminalHistoryEntity>> = terminalHistoryRepository.history
+    suspend fun clearTerminalHistory() = terminalHistoryRepository.clearAll()
+    suspend fun deleteTerminalSessionHistory(terminalSessionId: String) =
+        terminalHistoryRepository.deleteForSession(terminalSessionId)
 
     // Sessions
     val sessions: Flow<List<SessionEntity>> = db.sessionDao().observeAll()

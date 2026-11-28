@@ -225,10 +225,14 @@ object ShellCommandParser {
 }
 
 object WorkingDirectoryValidator {
-    private val blockedSystemPrefixes = listOf(
+    private val alwaysBlockedSystemPrefixes = listOf(
         "/system", "/vendor", "/product", "/apex", "/proc", "/sys", "/dev",
-        "/etc", "/root", "/sbin", "/mnt/runtime", "/data/data", "/data/user",
-        "/data/user_de", "/data/app", "/data/misc", "/data/system", "/data/local"
+        "/etc", "/root", "/sbin", "/mnt/runtime",
+        "/data/app", "/data/misc", "/data/system", "/data/local"
+    )
+
+    private val appDataContainerPrefixes = listOf(
+        "/data/data", "/data/user", "/data/user_de"
     )
 
     private val blockedAppPrivateSegments = setOf(
@@ -240,7 +244,10 @@ object WorkingDirectoryValidator {
         if (norm.isEmpty()) return false
         if (norm == "/" || norm == "~" || norm.startsWith("~/")) return norm == "/"
         val lower = norm.lowercase()
-        if (blockedSystemPrefixes.any { prefix -> lower == prefix || lower.startsWith("$prefix/") }) {
+        if (alwaysBlockedSystemPrefixes.any { prefix -> lower == prefix || lower.startsWith("$prefix/") }) {
+            return true
+        }
+        if (appDataContainerPrefixes.any { prefix -> lower == prefix || lower.startsWith("$prefix/") }) {
             return true
         }
         val segs = lower.split('/').filter { it.isNotEmpty() }
@@ -248,23 +255,55 @@ object WorkingDirectoryValidator {
         return false
     }
 
+    private fun isAlwaysBlockedSystemPath(rawPath: String): Boolean {
+        val norm = rawPath.trim().replace('\\', '/')
+        if (norm.isEmpty()) return false
+        if (norm == "/") return true
+        val lower = norm.lowercase()
+        if (alwaysBlockedSystemPrefixes.any { prefix -> lower == prefix || lower.startsWith("$prefix/") }) {
+            return true
+        }
+        val segs = lower.split('/').filter { it.isNotEmpty() }
+        return segs.any { it in blockedAppPrivateSegments }
+    }
+
+    private fun isValidAllowedRoot(canonicalRoot: File): Boolean {
+        val norm = canonicalRoot.path.replace('\\', '/').lowercase()
+        if (isAlwaysBlockedSystemPath(norm)) return false
+        // Never treat broad /data/user or /data/data containers themselves as allowed roots
+        if (appDataContainerPrefixes.any { prefix -> norm == prefix }) return false
+        val segs = norm.split('/').filter { it.isNotEmpty() }
+        if (norm.startsWith("/data/data/") && segs.size < 4) return false
+        if ((norm.startsWith("/data/user/") || norm.startsWith("/data/user_de/")) && segs.size < 5) return false
+        return true
+    }
+
+    private fun isInsideValidAllowedRoots(canonicalFile: File, canonicalRoots: List<File>): Boolean {
+        val filePath = canonicalFile.toPath().normalize()
+        return canonicalRoots.any { root ->
+            isValidAllowedRoot(root) && filePath.startsWith(root.toPath().normalize())
+        }
+    }
+
     fun validateDirectory(targetDir: File, allowedRoots: List<File>): Result<File> = runCatching {
         require(allowedRoots.isNotEmpty()) { "No allowed working directory roots configured." }
         val pathStr = targetDir.path
         require(!pathStr.contains('\u0000')) { "Invalid path characters." }
-        require(!isProtectedPathString(pathStr)) { "Access to protected system or private app directory is blocked: $pathStr" }
-        require(targetDir.exists() && targetDir.isDirectory) { "Directory does not exist: $pathStr" }
-
-        val canonicalTarget = targetDir.canonicalFile
-        require(!isProtectedPathString(canonicalTarget.path)) {
-            "Resolved directory points to a protected path: ${canonicalTarget.path}"
+        if (isAlwaysBlockedSystemPath(pathStr)) {
+            throw SecurityException("Access to protected system or private app directory is blocked: $pathStr")
         }
 
-        val matchingRoot = allowedRoots.map { it.canonicalFile }.firstOrNull { root ->
-            val rootPath = root.toPath().normalize()
-            val targetPath = canonicalTarget.toPath().normalize()
-            targetPath.startsWith(rootPath)
+        val canonicalTarget = targetDir.canonicalFile
+        if (isAlwaysBlockedSystemPath(canonicalTarget.path)) {
+            throw SecurityException("Resolved directory points to a protected path: ${canonicalTarget.path}")
+        }
+
+        val canonicalRoots = allowedRoots.map { it.canonicalFile }.filter { isValidAllowedRoot(it) }
+        val matchingRoot = canonicalRoots.firstOrNull { root ->
+            canonicalTarget.toPath().normalize().startsWith(root.toPath().normalize())
         } ?: throw SecurityException("Working directory '${targetDir.path}' is outside allowed project/workspace roots.")
+
+        require(targetDir.exists() && targetDir.isDirectory) { "Directory does not exist: $pathStr" }
 
         // Walk segments from matching root to target checking for symlinks
         val rel = matchingRoot.toPath().normalize().relativize(canonicalTarget.toPath().normalize())
@@ -295,7 +334,7 @@ object WorkingDirectoryValidator {
         workingDir: File,
         allowedRoots: List<File>
     ): String? {
-        val canonicalRoots = allowedRoots.map { it.canonicalFile }
+        val canonicalRoots = allowedRoots.map { it.canonicalFile }.filter { isValidAllowedRoot(it) }
         val canonicalWorkDir = workingDir.canonicalFile
 
         for (rawTok in tokens) {
@@ -306,7 +345,7 @@ object WorkingDirectoryValidator {
                 if (candidate == "~" || candidate.startsWith("~/")) {
                     return "Home directory shortcut '$candidate' outside allowed workspace is blocked."
                 }
-                if (isProtectedPathString(candidate)) {
+                if (isAlwaysBlockedSystemPath(candidate)) {
                     return "Blocked access to protected path: $candidate"
                 }
 
@@ -317,29 +356,26 @@ object WorkingDirectoryValidator {
                     } else {
                         File(canonicalWorkDir, candidate)
                     }
-                    // Allow harmless /dev/null? No, block /dev except explicit safe check if ever needed; keep /dev blocked for strict safety.
                     val canonical = runCatching { resolved.canonicalFile }.getOrNull()
                         ?: return "Unable to resolve path safely: $candidate"
-                    if (isProtectedPathString(canonical.path)) {
+                    if (isAlwaysBlockedSystemPath(canonical.path)) {
                         return "Resolved path targets protected directory: ${canonical.path}"
                     }
-                    val insideAllowed = canonicalRoots.any { root ->
-                        canonical.toPath().normalize().startsWith(root.toPath().normalize())
-                    }
-                    if (!insideAllowed) {
+                    if (!isInsideValidAllowedRoots(canonical, canonicalRoots)) {
                         return "Path '$candidate' escapes allowed workspace/project boundaries."
                     }
                     if (Files.isSymbolicLink(resolved.toPath())) {
                         return "Symbolic link target is blocked: $candidate"
                     }
                 } else {
+                    if (isProtectedPathString(candidate)) {
+                        return "Blocked access to protected path: $candidate"
+                    }
                     // Check even single-segment symlink inside workingDir (e.g. `cat secret_link`)
                     val localFile = File(canonicalWorkDir, candidate)
                     if (Files.isSymbolicLink(localFile.toPath())) {
                         val targetCanon = runCatching { localFile.canonicalFile }.getOrNull()
-                        val inside = targetCanon != null && canonicalRoots.any { root ->
-                            targetCanon.toPath().normalize().startsWith(root.toPath().normalize())
-                        }
+                        val inside = targetCanon != null && isInsideValidAllowedRoots(targetCanon, canonicalRoots)
                         if (!inside) {
                             return "Symbolic link '$candidate' points outside allowed roots."
                         }

@@ -1,16 +1,26 @@
 package com.atoncode.app.core.agent
 
 import com.atoncode.app.core.ai.ProviderToolDefinition
+import com.atoncode.app.core.terminal.TerminalEngine
 import com.atoncode.app.domain.model.AgentMode
 
 /**
- * Central registry exposing all 21 built-in ATON CODE project tools.
+ * Central registry exposing the 21 built-in ATON CODE project tools plus optional Phase 6
+ * terminal tools when [terminalEngine] is wired.
  */
 class AgentToolRegistry(
-    customTools: List<AgentTool> = createInspectionReadAndAnalysisTools() + createMutationTools()
+    customTools: List<AgentTool>? = null,
+    terminalEngine: TerminalEngine? = null
 ) {
     private val toolsByName: LinkedHashMap<String, AgentTool> = linkedMapOf<String, AgentTool>().apply {
-        customTools.forEach { put(it.name, it) }
+        val resolved = customTools ?: buildList {
+            addAll(createInspectionReadAndAnalysisTools())
+            addAll(createMutationTools())
+            if (terminalEngine != null) {
+                addAll(createTerminalTools(terminalEngine))
+            }
+        }
+        resolved.forEach { put(it.name, it) }
     }
 
     fun allTools(): List<AgentTool> = toolsByName.values.toList()

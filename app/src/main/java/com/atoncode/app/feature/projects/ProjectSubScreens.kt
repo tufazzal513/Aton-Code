@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -209,6 +210,7 @@ fun ProjectInfoScreen(
     onBack: () -> Unit,
     onOpenExplorer: (String) -> Unit,
     onStartSession: (String) -> Unit,
+    onOpenTerminal: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -342,21 +344,30 @@ fun ProjectInfoScreen(
                 }
 
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SecondaryButton(
+                                text = "Browse Files",
+                                onClick = { onOpenExplorer(project.id) },
+                                modifier = Modifier.weight(1f),
+                                leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            )
+                            PrimaryButton(
+                                text = "Start AI Session",
+                                onClick = { viewModel.startSession(onStartSession) },
+                                modifier = Modifier.weight(1f),
+                                leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            )
+                        }
                         SecondaryButton(
-                            text = "Browse Files",
-                            onClick = { onOpenExplorer(project.id) },
-                            modifier = Modifier.weight(1f),
-                            leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                        )
-                        PrimaryButton(
-                            text = "Start AI Session",
-                            onClick = { viewModel.startSession(onStartSession) },
-                            modifier = Modifier.weight(1f),
-                            leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            text = "Open Terminal",
+                            onClick = { onOpenTerminal(project.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "project_info_open_terminal",
+                            leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(18.dp)) }
                         )
                     }
                 }

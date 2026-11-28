@@ -69,7 +69,7 @@ import com.atoncode.app.domain.model.ThemeMode
 import java.nio.charset.StandardCharsets
 
 private enum class ActiveSettingsDialog {
-    AGENT, DEFAULT_MODEL, DIAGNOSTICS, WEB_SEARCH, MCP, PERMISSIONS, COMMANDS, SKILLS,
+    AGENT, DEFAULT_MODEL, DIAGNOSTICS, WEB_SEARCH, MCP, PERMISSIONS, TERMINAL, COMMANDS, SKILLS,
     BATTERY_GUIDE, CLEAR_HISTORY, PRIVACY, LICENSES, DEVELOPER
 }
 
@@ -81,6 +81,7 @@ fun SettingsScreen(
     onOpenProviderDetail: (String) -> Unit,
     onOpenAddProvider: (String?) -> Unit,
     onOpenModels: (String?) -> Unit,
+    onOpenTerminal: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -343,6 +344,27 @@ fun SettingsScreen(
                 }
             }
 
+            // 9B. TERMINAL
+            item {
+                SettingsCard(title = "Terminal & Shell") {
+                    SettingsItemRow(
+                        title = "Open Native Terminal",
+                        subtitle = "Launch interactive Android POSIX shell workspace",
+                        icon = Icons.Rounded.Terminal,
+                        onClick = onOpenTerminal,
+                        testTag = "settings_open_terminal_row"
+                    )
+                    SettingsItemRow(
+                        title = "Terminal Configuration",
+                        subtitle = "${prefs.terminalApprovalMode.label} · ${prefs.terminalTimeoutSeconds}s timeout · ${prefs.terminalFontSizeSp}sp · ${prefs.terminalOutputLineLimit} lines",
+                        icon = Icons.Rounded.Tune,
+                        showDivider = false,
+                        onClick = { activeDialog = ActiveSettingsDialog.TERMINAL },
+                        testTag = "settings_terminal_config_row"
+                    )
+                }
+            }
+
             // 10. CUSTOM COMMANDS & SKILLS
             item {
                 SettingsCard(title = "Commands & Skills") {
@@ -510,6 +532,13 @@ fun SettingsScreen(
             rules = uiState.permissionRules,
             onUpdatePermissionMode = viewModel::setPermissionMode,
             onUpdateRule = viewModel::updatePermissionRule,
+            onDismiss = { activeDialog = null }
+        )
+        ActiveSettingsDialog.TERMINAL -> TerminalSettingsDialog(
+            prefs = prefs,
+            defaultWorkspacePath = viewModel.defaultTerminalWorkspacePath(),
+            onSave = viewModel::saveTerminalSettings,
+            onResetDefaults = viewModel::resetTerminalDefaults,
             onDismiss = { activeDialog = null }
         )
         ActiveSettingsDialog.COMMANDS -> CustomCommandsDialog(
