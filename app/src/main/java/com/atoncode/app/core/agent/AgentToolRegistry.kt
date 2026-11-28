@@ -34,4 +34,17 @@ class AgentToolRegistry(
 
     fun providerDefinitionsForMode(mode: AgentMode): List<ProviderToolDefinition> =
         toolsForMode(mode).map { it.toProviderDefinition() }
+
+    fun builtInToolNames(): Set<String> = toolsByName.keys.toSet()
+
+    fun withDynamicTools(dynamicTools: List<AgentTool>): AgentToolRegistry {
+        if (dynamicTools.isEmpty()) return this
+        val combined = LinkedHashMap<String, AgentTool>(toolsByName)
+        dynamicTools.forEach { tool ->
+            if (!combined.containsKey(tool.name)) {
+                combined[tool.name] = tool
+            }
+        }
+        return AgentToolRegistry(customTools = combined.values.toList())
+    }
 }

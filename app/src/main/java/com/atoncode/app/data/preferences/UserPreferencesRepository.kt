@@ -30,6 +30,8 @@ data class UserPreferences(
     val webSearchEnabled: Boolean = false,
     val webSearchProvider: String = "Tavily",
     val webSearchApiUrl: String = "https://api.tavily.com/search",
+    val webSearchApiKeyPreview: String = "",
+    val webSearchMaxResults: Int = 5,
     val defaultProviderId: String = "anthropic",
     val defaultModelId: String = "",
     val contextCompactionLimit: Int = 24,
@@ -41,7 +43,12 @@ data class UserPreferences(
     val terminalHistoryEnabled: Boolean = true,
     val terminalApprovalMode: TerminalApprovalMode = TerminalApprovalMode.ASK_EVERY_TIME,
     val terminalAutoScroll: Boolean = true,
-    val terminalFontSizeSp: Int = 13
+    val terminalFontSizeSp: Int = 13,
+    val githubSelectedAccountId: String = "",
+    val githubSelectedOwner: String = "",
+    val githubSelectedRepo: String = "",
+    val githubSelectedBranch: String = "",
+    val githubPermissionMode: String = "ASK_EVERY_TIME"
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -57,6 +64,8 @@ class UserPreferencesRepository(private val context: Context) {
         val WEB_SEARCH_ENABLED = booleanPreferencesKey("web_search_enabled")
         val WEB_SEARCH_PROVIDER = stringPreferencesKey("web_search_provider")
         val WEB_SEARCH_API_URL = stringPreferencesKey("web_search_api_url")
+        val WEB_SEARCH_API_KEY_PREVIEW = stringPreferencesKey("web_search_api_key_preview")
+        val WEB_SEARCH_MAX_RESULTS = intPreferencesKey("web_search_max_results")
         val DEFAULT_PROVIDER_ID = stringPreferencesKey("default_provider_id")
         val DEFAULT_MODEL_ID = stringPreferencesKey("default_model_id")
         val CONTEXT_LIMIT = intPreferencesKey("context_compaction_limit")
@@ -69,6 +78,11 @@ class UserPreferencesRepository(private val context: Context) {
         val TERMINAL_APPROVAL_MODE = stringPreferencesKey("terminal_approval_mode")
         val TERMINAL_AUTO_SCROLL = booleanPreferencesKey("terminal_auto_scroll")
         val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_sp")
+        val GITHUB_ACCOUNT_ID = stringPreferencesKey("github_selected_account_id")
+        val GITHUB_SELECTED_OWNER = stringPreferencesKey("github_selected_owner")
+        val GITHUB_SELECTED_REPO = stringPreferencesKey("github_selected_repo")
+        val GITHUB_SELECTED_BRANCH = stringPreferencesKey("github_selected_branch")
+        val GITHUB_PERMISSION_MODE = stringPreferencesKey("github_permission_mode")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.atonDataStore.data.map { prefs ->
@@ -83,6 +97,8 @@ class UserPreferencesRepository(private val context: Context) {
             webSearchEnabled = prefs[Keys.WEB_SEARCH_ENABLED] ?: false,
             webSearchProvider = prefs[Keys.WEB_SEARCH_PROVIDER] ?: "Tavily",
             webSearchApiUrl = prefs[Keys.WEB_SEARCH_API_URL] ?: "https://api.tavily.com/search",
+            webSearchApiKeyPreview = prefs[Keys.WEB_SEARCH_API_KEY_PREVIEW] ?: "",
+            webSearchMaxResults = (prefs[Keys.WEB_SEARCH_MAX_RESULTS] ?: 5).coerceIn(1, 10),
             defaultProviderId = prefs[Keys.DEFAULT_PROVIDER_ID] ?: "anthropic",
             defaultModelId = prefs[Keys.DEFAULT_MODEL_ID] ?: "",
             contextCompactionLimit = prefs[Keys.CONTEXT_LIMIT] ?: 24,
@@ -94,7 +110,12 @@ class UserPreferencesRepository(private val context: Context) {
             terminalHistoryEnabled = prefs[Keys.TERMINAL_HISTORY_ENABLED] ?: true,
             terminalApprovalMode = prefs[Keys.TERMINAL_APPROVAL_MODE]?.let { runCatching { TerminalApprovalMode.valueOf(it) }.getOrNull() } ?: TerminalApprovalMode.ASK_EVERY_TIME,
             terminalAutoScroll = prefs[Keys.TERMINAL_AUTO_SCROLL] ?: true,
-            terminalFontSizeSp = (prefs[Keys.TERMINAL_FONT_SIZE] ?: 13).coerceIn(10, 22)
+            terminalFontSizeSp = (prefs[Keys.TERMINAL_FONT_SIZE] ?: 13).coerceIn(10, 22),
+            githubSelectedAccountId = prefs[Keys.GITHUB_ACCOUNT_ID] ?: "",
+            githubSelectedOwner = prefs[Keys.GITHUB_SELECTED_OWNER] ?: "",
+            githubSelectedRepo = prefs[Keys.GITHUB_SELECTED_REPO] ?: "",
+            githubSelectedBranch = prefs[Keys.GITHUB_SELECTED_BRANCH] ?: "",
+            githubPermissionMode = prefs[Keys.GITHUB_PERMISSION_MODE] ?: "ASK_EVERY_TIME"
         )
     }
 
@@ -126,11 +147,21 @@ class UserPreferencesRepository(private val context: Context) {
         context.atonDataStore.edit { it[Keys.BACKGROUND_NOTIFICATIONS] = enabled }
     }
 
-    suspend fun setWebSearchConfig(enabled: Boolean, provider: String, apiUrl: String) {
+    suspend fun setWebSearchConfig(
+        enabled: Boolean,
+        provider: String,
+        apiUrl: String,
+        apiKeyPreview: String? = null,
+        maxResults: Int = 5
+    ) {
         context.atonDataStore.edit {
             it[Keys.WEB_SEARCH_ENABLED] = enabled
             it[Keys.WEB_SEARCH_PROVIDER] = provider
             it[Keys.WEB_SEARCH_API_URL] = apiUrl
+            it[Keys.WEB_SEARCH_MAX_RESULTS] = maxResults.coerceIn(1, 10)
+            if (apiKeyPreview != null) {
+                it[Keys.WEB_SEARCH_API_KEY_PREVIEW] = apiKeyPreview
+            }
         }
     }
 
@@ -179,5 +210,32 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setTerminalFontSizeSp(sizeSp: Int) {
         context.atonDataStore.edit { it[Keys.TERMINAL_FONT_SIZE] = sizeSp.coerceIn(10, 22) }
+    }
+
+    suspend fun setGitHubSelection(
+        accountId: String? = null,
+        owner: String,
+        repo: String,
+        branch: String = ""
+    ) {
+        context.atonDataStore.edit {
+            if (accountId != null) it[Keys.GITHUB_ACCOUNT_ID] = accountId
+            it[Keys.GITHUB_SELECTED_OWNER] = owner
+            it[Keys.GITHUB_SELECTED_REPO] = repo
+            it[Keys.GITHUB_SELECTED_BRANCH] = branch
+        }
+    }
+
+    suspend fun clearGitHubSelection() {
+        context.atonDataStore.edit {
+            it[Keys.GITHUB_ACCOUNT_ID] = ""
+            it[Keys.GITHUB_SELECTED_OWNER] = ""
+            it[Keys.GITHUB_SELECTED_REPO] = ""
+            it[Keys.GITHUB_SELECTED_BRANCH] = ""
+        }
+    }
+
+    suspend fun setGitHubPermissionMode(modeName: String) {
+        context.atonDataStore.edit { it[Keys.GITHUB_PERMISSION_MODE] = modeName }
     }
 }

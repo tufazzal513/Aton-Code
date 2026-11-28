@@ -2,6 +2,7 @@ package com.atoncode.app.core.agent
 
 import com.atoncode.app.core.database.PermissionRuleEntity
 import com.atoncode.app.core.files.PathSanitizer
+import com.atoncode.app.core.mcp.McpToolPermissionOverride
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.PermissionCategory
 import com.atoncode.app.domain.model.PermissionDecision
@@ -28,7 +29,11 @@ data class PermissionEvaluation(
  */
 class AgentPermissionManager(
     private val rulesProvider: suspend () -> List<PermissionRuleEntity>,
-    private val ruleSaver: suspend (PermissionRuleEntity) -> Unit
+    private val ruleSaver: suspend (PermissionRuleEntity) -> Unit,
+    private val gitHubPermissionManager: com.atoncode.app.core.github.GitHubPermissionManager? = null,
+    private val gitHubPermissionModeProvider: suspend () -> com.atoncode.app.core.github.GitHubPermissionMode = {
+        com.atoncode.app.core.github.GitHubPermissionMode.ASK_EVERY_TIME
+    }
 ) {
     companion object {
         private val SENSITIVE_EXACT_NAMES = setOf(
@@ -87,7 +92,31 @@ class AgentPermissionManager(
             return PermissionEvaluation(
                 outcome = PermissionCheckOutcome.DENY,
                 category = category,
-                reason = "Plan Mode is read-only and cannot modify project files (${tool.name})."
+                reason = "Plan Mode is read-only and cannot execute mutating actions (${tool.name})."
+            )
+        }
+
+        // 2A. GitHub remote/API tools: evaluate using dedicated GitHubPermissionManager + agent permission mode
+        if (tool is com.atoncode.app.core.github.GitHubAgentTool) {
+            return evaluateGitHubTool(
+                tool = tool,
+                targetPaths = targetPaths,
+                agentMode = agentMode,
+                permissionMode = permissionMode,
+                projectId = projectId,
+                sessionApprovedCategories = sessionApprovedCategories
+            )
+        }
+
+        // 2B. External Network / MCP tools do not target project filesystem paths; evaluate dedicated policy
+        if (kind == ToolOperationKind.WEB_SEARCH || kind == ToolOperationKind.MCP_READ || kind == ToolOperationKind.MCP_ACTION) {
+            return evaluateExternalTool(
+                tool = tool,
+                kind = kind,
+                category = category,
+                permissionMode = permissionMode,
+                projectId = projectId,
+                sessionApprovedCategories = sessionApprovedCategories
             )
         }
 
@@ -218,6 +247,197 @@ class AgentPermissionManager(
                 )
             }
         }
+    }
+
+    private suspend fun evaluateExternalTool(
+        tool: AgentTool,
+        kind: ToolOperationKind,
+        category: PermissionCategory,
+        permissionMode: PermissionMode,
+        projectId: String?,
+        sessionApprovedCategories: Set<PermissionCategory>
+    ): PermissionEvaluation {
+        if (permissionMode == PermissionMode.ALLOW_READ_ONLY && kind.isMutating) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "Permission mode is set to Read Only; ${category.label} action '${tool.name}' is blocked."
+            )
+        }
+
+        val mcpOverride = (tool as? McpAgentTool)?.registered?.permissionOverride
+        if (mcpOverride == McpToolPermissionOverride.DENY) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "MCP tool '${tool.name}' is explicitly denied in MCP tool permissions."
+            )
+        }
+
+        val rules = rulesProvider()
+        val effectiveRule = findEffectiveRule(rules, category, projectId)
+        if (effectiveRule?.decision == PermissionDecision.DENY.name) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "${category.label} is explicitly denied by your permission rules."
+            )
+        }
+
+        if (mcpOverride == McpToolPermissionOverride.ALWAYS_ALLOW) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.ALLOW,
+                category = category,
+                reason = "Allowed by per-tool MCP permission setting."
+            )
+        }
+
+        if (category in sessionApprovedCategories && permissionMode != PermissionMode.ASK_EVERY_TIME) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.ALLOW,
+                category = category,
+                reason = "Allowed for this session."
+            )
+        }
+
+        if (effectiveRule?.decision == PermissionDecision.ALWAYS_ALLOW.name &&
+            permissionMode != PermissionMode.ASK_EVERY_TIME
+        ) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.ALLOW,
+                category = category,
+                reason = "${category.label} rule is set to Always Allow."
+            )
+        }
+
+        return when (permissionMode) {
+            PermissionMode.FULL_PROJECT_ACCESS -> PermissionEvaluation(
+                outcome = PermissionCheckOutcome.ALLOW,
+                category = category,
+                reason = "${category.label} allowed under Full Project Access."
+            )
+            PermissionMode.ASK_EVERY_TIME -> {
+                if (!kind.isMutating && effectiveRule?.decision == PermissionDecision.ALWAYS_ALLOW.name) {
+                    PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "${category.label} rule is Always Allow.")
+                } else {
+                    PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                        category = category,
+                        reason = "Confirm external ${category.label} call: ${tool.name}."
+                    )
+                }
+            }
+            PermissionMode.ALLOW_FILE_EDITING, PermissionMode.ALLOW_READ_ONLY -> {
+                if (effectiveRule?.decision == PermissionDecision.ALWAYS_ALLOW.name && !kind.isMutating) {
+                    PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "${category.label} rule is Always Allow.")
+                } else {
+                    PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                        category = category,
+                        reason = "External ${category.label} invocation requires confirmation."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun evaluateGitHubTool(
+        tool: com.atoncode.app.core.github.GitHubAgentTool,
+        targetPaths: List<String>,
+        agentMode: AgentMode,
+        permissionMode: PermissionMode,
+        projectId: String?,
+        sessionApprovedCategories: Set<PermissionCategory>
+    ): PermissionEvaluation {
+        val kind = tool.operationKind
+        val category = kind.defaultCategory
+        val ghCat = tool.githubCategory
+        val forceExplicit = tool.name == "github_delete_branch" || ghCat.alwaysRequireExplicitApproval
+
+        if (agentMode == AgentMode.PLAN && (kind.isMutating || ghCat.isMutating)) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "Plan Mode is read-only and blocks ${tool.name}."
+            )
+        }
+
+        if (permissionMode == PermissionMode.ALLOW_READ_ONLY && (kind.isMutating || ghCat.isMutating)) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "Agent Permission Mode is Read Only; ${ghCat.label} is blocked."
+            )
+        }
+
+        val rules = rulesProvider()
+        val effectiveAgentRule = findEffectiveRule(rules, category, projectId)
+        if (effectiveAgentRule?.decision == PermissionDecision.DENY.name) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.DENY,
+                category = category,
+                reason = "${category.label} is denied by agent permission rules."
+            )
+        }
+
+        val repoFullName = targetPaths.firstOrNull()
+            ?.substringBefore(':')
+            ?.substringBefore('#')
+            ?.takeIf { '/' in it && !it.startsWith("gist:") }
+            ?.split('/')
+            ?.take(2)
+            ?.joinToString("/")
+
+        val ghMode = gitHubPermissionModeProvider()
+        val ghMgr = gitHubPermissionManager
+        if (ghMgr != null) {
+            val ghResult = ghMgr.evaluate(
+                category = ghCat,
+                repoFullName = repoFullName,
+                mode = ghMode,
+                agentMode = agentMode,
+                forceExplicitApproval = forceExplicit
+            )
+            return when (ghResult.outcome) {
+                com.atoncode.app.core.github.GitHubPermissionOutcome.DENY -> PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.DENY,
+                    category = category,
+                    reason = ghResult.reason,
+                    isSensitivePath = !ghResult.allowAlwaysOption
+                )
+                com.atoncode.app.core.github.GitHubPermissionOutcome.REQUIRE_APPROVAL -> PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                    category = category,
+                    reason = ghResult.reason,
+                    isSensitivePath = !ghResult.allowAlwaysOption
+                )
+                com.atoncode.app.core.github.GitHubPermissionOutcome.ALLOW -> PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.ALLOW,
+                    category = category,
+                    reason = ghResult.reason
+                )
+            }
+        }
+
+        if (!ghCat.isMutating) {
+            return PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "GitHub read allowed.")
+        }
+        if (forceExplicit || permissionMode == PermissionMode.ASK_EVERY_TIME) {
+            return PermissionEvaluation(
+                outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                category = category,
+                reason = "GitHub operation '${tool.name}' requires explicit user confirmation.",
+                isSensitivePath = forceExplicit
+            )
+        }
+        if (category in sessionApprovedCategories || effectiveAgentRule?.decision == PermissionDecision.ALWAYS_ALLOW.name) {
+            return PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "GitHub category pre-approved.")
+        }
+        return PermissionEvaluation(
+            outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+            category = category,
+            reason = "Confirm GitHub action: ${tool.name}."
+        )
     }
 
     suspend fun persistRuleDecision(

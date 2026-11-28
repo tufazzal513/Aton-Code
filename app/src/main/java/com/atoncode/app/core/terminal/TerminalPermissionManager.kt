@@ -14,7 +14,7 @@ import java.nio.file.Files
 
 object TerminalSecretRedactor {
     private val patterns = listOf(
-        Regex("""(?:sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,})"""),
+        Regex("""(?:sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,})"""),
         Regex("""(?:Bearer|Basic)\s+[A-Za-z0-9._\-=+/]{10,}""", RegexOption.IGNORE_CASE),
         Regex("""(?i)\b(api[_-]?key|secret|token|password|passwd|auth(?:orization)?)\s*([=:])\s*([^\s'"]+|'[^']*'|"[^"]*")""")
     )

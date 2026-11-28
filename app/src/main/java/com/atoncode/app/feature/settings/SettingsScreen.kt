@@ -1,6 +1,8 @@
 package com.atoncode.app.feature.settings
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,6 +64,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.atoncode.app.core.ai.ProviderCatalog
+import com.atoncode.app.core.database.BackgroundTaskStatus
+import com.atoncode.app.core.mcp.McpConnectionState
 import com.atoncode.app.core.ui.components.SettingsCard
 import com.atoncode.app.core.ui.components.SettingsItemRow
 import com.atoncode.app.domain.model.ConnectionStatus
@@ -70,7 +74,7 @@ import java.nio.charset.StandardCharsets
 
 private enum class ActiveSettingsDialog {
     AGENT, DEFAULT_MODEL, DIAGNOSTICS, WEB_SEARCH, MCP, PERMISSIONS, TERMINAL, COMMANDS, SKILLS,
-    BATTERY_GUIDE, CLEAR_HISTORY, PRIVACY, LICENSES, DEVELOPER
+    BACKGROUND_TASKS, BATTERY_GUIDE, CLEAR_HISTORY, PRIVACY, LICENSES, DEVELOPER
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,6 +86,7 @@ fun SettingsScreen(
     onOpenAddProvider: (String?) -> Unit,
     onOpenModels: (String?) -> Unit,
     onOpenTerminal: () -> Unit = {},
+    onOpenGitHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,6 +94,10 @@ fun SettingsScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var activeDialog by remember { mutableStateOf<ActiveSettingsDialog?>(null) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* reflected automatically on next composition check */ }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -272,10 +281,13 @@ fun SettingsScreen(
 
             // 6. BACKGROUND WORK
             item {
+                val activeBgCount = uiState.backgroundTasks.count {
+                    it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED
+                }
                 SettingsCard(title = "Background Work") {
                     SettingsItemRow(
                         title = "Foreground Task Execution",
-                        subtitle = "Continue supported agent runs when screen is off",
+                        subtitle = "Run supported agent tasks via Foreground Service (dataSync) + WorkManager",
                         icon = Icons.Rounded.Terminal,
                         trailingContent = {
                             Switch(
@@ -286,7 +298,7 @@ fun SettingsScreen(
                     )
                     SettingsItemRow(
                         title = "Persistent Task Notifications",
-                        subtitle = "Show status & stop action in notification shade",
+                        subtitle = "Show status & Stop action in notification shade",
                         icon = Icons.Rounded.Notifications,
                         trailingContent = {
                             Switch(
@@ -296,8 +308,15 @@ fun SettingsScreen(
                         }
                     )
                     SettingsItemRow(
+                        title = "Active & Recent Background Tasks",
+                        subtitle = if (activeBgCount > 0) "$activeBgCount active · ${uiState.backgroundTasks.size} total" else "${uiState.backgroundTasks.size} recorded",
+                        icon = Icons.Rounded.Speed,
+                        onClick = { activeDialog = ActiveSettingsDialog.BACKGROUND_TASKS },
+                        testTag = "settings_background_tasks_row"
+                    )
+                    SettingsItemRow(
                         title = "Battery Optimization Guidance",
-                        subtitle = "Understand Android background execution limits",
+                        subtitle = "Understand Android background execution & Doze limits",
                         icon = Icons.Rounded.BatteryChargingFull,
                         showDivider = false,
                         onClick = { activeDialog = ActiveSettingsDialog.BATTERY_GUIDE }
@@ -307,26 +326,53 @@ fun SettingsScreen(
 
             // 7. WEB SEARCH
             item {
+                val keyBadge = prefs.webSearchApiKeyPreview.takeIf { it.isNotBlank() }?.let { " · Key $it" }.orEmpty()
                 SettingsCard(title = "Web Search") {
                     SettingsItemRow(
                         title = "External Search Provider",
-                        subtitle = if (prefs.webSearchEnabled) "${prefs.webSearchProvider} · Enabled" else "Disabled",
+                        subtitle = if (prefs.webSearchEnabled) "${prefs.webSearchProvider} · Enabled$keyBadge" else "Disabled",
                         icon = Icons.Rounded.Language,
                         showDivider = false,
-                        onClick = { activeDialog = ActiveSettingsDialog.WEB_SEARCH }
+                        onClick = { activeDialog = ActiveSettingsDialog.WEB_SEARCH },
+                        testTag = "settings_web_search_row"
                     )
                 }
             }
 
             // 8. MCP SERVERS
             item {
+                val connectedMcpCount = uiState.mcpServers.count { srv ->
+                    uiState.mcpSnapshots[srv.id]?.state == McpConnectionState.CONNECTED || srv.isConnected
+                }
+                val discoveredTotal = uiState.mcpServers.sumOf { srv ->
+                    uiState.mcpSnapshots[srv.id]?.tools?.size ?: srv.discoveredToolsCount
+                }
                 SettingsCard(title = "MCP Servers") {
                     SettingsItemRow(
                         title = "Model Context Protocol Servers",
-                        subtitle = "${uiState.mcpServers.size} server(s) configured",
+                        subtitle = "${uiState.mcpServers.size} configured · $connectedMcpCount connected · $discoveredTotal tool(s)",
                         icon = Icons.Rounded.Hub,
                         showDivider = false,
-                        onClick = { activeDialog = ActiveSettingsDialog.MCP }
+                        onClick = { activeDialog = ActiveSettingsDialog.MCP },
+                        testTag = "settings_mcp_servers_row"
+                    )
+                }
+            }
+
+            // 8B. GITHUB CONTROL ENGINE
+            item {
+                SettingsCard(title = "GitHub Integration") {
+                    SettingsItemRow(
+                        title = "GitHub Control Center",
+                        subtitle = if (prefs.githubSelectedOwner.isNotBlank() && prefs.githubSelectedRepo.isNotBlank()) {
+                            "Active: ${prefs.githubSelectedOwner}/${prefs.githubSelectedRepo} (${prefs.githubSelectedBranch.ifBlank { "main" }})"
+                        } else {
+                            "Repositories, files, branches, commits, PRs, issues, Actions & releases"
+                        },
+                        icon = Icons.Rounded.Code,
+                        showDivider = false,
+                        onClick = onOpenGitHub,
+                        testTag = "settings_github_row"
                     )
                 }
             }
@@ -518,12 +564,24 @@ fun SettingsScreen(
         )
         ActiveSettingsDialog.WEB_SEARCH -> WebSearchConfigDialog(
             prefs = prefs,
+            isTesting = uiState.isTestingConnection,
+            testStatus = uiState.webSearchTestStatus,
+            onTestConnection = viewModel::testWebSearchConnection,
             onSave = viewModel::setWebSearchConfig,
             onDismiss = { activeDialog = null }
         )
         ActiveSettingsDialog.MCP -> McpServersDialog(
             servers = uiState.mcpServers,
+            snapshots = uiState.mcpSnapshots,
+            mcpToolRegistry = viewModel.mcpToolRegistry,
+            inspectOutput = uiState.mcpInspectOutput,
+            onClearInspectOutput = viewModel::clearMcpInspectOutput,
             onSave = viewModel::saveMcpServer,
+            onConnect = viewModel::connectMcpServer,
+            onDisconnect = viewModel::disconnectMcpServer,
+            onSetToolPermission = viewModel::setMcpToolPermission,
+            onReadResource = viewModel::readMcpResource,
+            onPreviewPrompt = viewModel::previewMcpPrompt,
             onDelete = viewModel::deleteMcpServer,
             onDismiss = { activeDialog = null }
         )
@@ -550,7 +608,20 @@ fun SettingsScreen(
         ActiveSettingsDialog.SKILLS -> SkillsManagerDialog(
             skills = uiState.skills,
             onSave = viewModel::saveSkill,
+            onImportMarkdown = viewModel::importSkillMarkdown,
             onDelete = viewModel::deleteSkill,
+            onDismiss = { activeDialog = null }
+        )
+        ActiveSettingsDialog.BACKGROUND_TASKS -> BackgroundTasksDialog(
+            tasks = uiState.backgroundTasks,
+            hasNotificationPermission = viewModel.hasNotificationPermission(),
+            onRequestNotificationPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onCancelTask = viewModel::cancelBackgroundTask,
+            onClearCompleted = viewModel::clearCompletedBackgroundTasks,
             onDismiss = { activeDialog = null }
         )
         ActiveSettingsDialog.BATTERY_GUIDE -> AlertDialog(

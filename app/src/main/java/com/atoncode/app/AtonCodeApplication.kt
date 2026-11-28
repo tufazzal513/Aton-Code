@@ -4,6 +4,8 @@ import android.app.Application
 import com.atoncode.app.core.ai.ApiKeySelectionManager
 import com.atoncode.app.core.ai.ProviderAdapterRegistry
 import com.atoncode.app.core.ai.StreamingHttpClient
+import com.atoncode.app.core.background.AndroidBackgroundPlatformBridge
+import com.atoncode.app.core.background.BackgroundExecutionCoordinator
 import com.atoncode.app.core.database.AtonDatabase
 import com.atoncode.app.core.files.ProjectFileManager
 import com.atoncode.app.core.security.SecureKeyStore
@@ -24,6 +26,7 @@ class AppContainer(application: Application) {
     val streamingHttpClient: StreamingHttpClient = StreamingHttpClient()
     val providerAdapterRegistry: ProviderAdapterRegistry = ProviderAdapterRegistry(streamingHttpClient)
     val apiKeySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager()
+    val backgroundPlatformBridge: AndroidBackgroundPlatformBridge = AndroidBackgroundPlatformBridge(application)
     val repository: AtonRepository = AtonRepository(
         db = database,
         keyStore = secureKeyStore,
@@ -41,8 +44,12 @@ class AppContainer(application: Application) {
                 historyEnabled = prefs.terminalHistoryEnabled,
                 approvalMode = prefs.terminalApprovalMode
             )
-        }
+        },
+        preferencesRepository = preferencesRepository,
+        backgroundPlatformBridge = backgroundPlatformBridge
     )
+    val backgroundExecutionCoordinator: BackgroundExecutionCoordinator?
+        get() = repository.backgroundCoordinator
 }
 
 class AtonCodeApplication : Application() {
@@ -54,9 +61,11 @@ class AtonCodeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        // Ensure default providers, commands, and global permission rules are seeded even on pre-existing DBs
+        // Seed defaults and reconcile any background runs interrupted by OS process termination
         appScope.launch {
             AtonDatabase.seedDefaults(container.database)
+            container.backgroundExecutionCoordinator?.reconcileInterruptedOnStartup()
+            container.repository.mcpServerManager.refreshToolIndex()
         }
     }
 }

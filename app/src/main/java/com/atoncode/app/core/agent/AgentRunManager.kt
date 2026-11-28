@@ -3,11 +3,18 @@ package com.atoncode.app.core.agent
 import com.atoncode.app.core.ai.ApiKeySelectionManager
 import com.atoncode.app.core.ai.ChatImageAttachment
 import com.atoncode.app.core.ai.ProviderAdapterRegistry
+import com.atoncode.app.core.background.BackgroundExecutionCoordinator
+import com.atoncode.app.core.commands.ResolvedCommandContext
 import com.atoncode.app.core.database.AgentTaskEntity
 import com.atoncode.app.core.database.AgentTaskStatus
+import com.atoncode.app.core.database.BackgroundTaskStatus
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.MessageStatus
 import com.atoncode.app.core.files.ProjectStorageOperations
+import com.atoncode.app.core.mcp.McpServerManager
+import com.atoncode.app.core.search.WebSearchRepository
+import com.atoncode.app.core.skills.SkillExecutionContext
+import com.atoncode.app.core.skills.SkillRepository
 import com.atoncode.app.core.terminal.TerminalEngine
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
@@ -38,15 +45,43 @@ class AgentRunManager(
     private val storageResolver: suspend (projectId: String) -> ProjectStorageOperations?,
     private val keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager(),
     private val terminalEngine: TerminalEngine? = null,
+    private val skillRepository: SkillRepository? = null,
+    private val webSearchRepository: WebSearchRepository? = null,
+    private val mcpServerManager: McpServerManager? = null,
+    private val backgroundCoordinator: BackgroundExecutionCoordinator? = null,
+    private val backgroundPrefsProvider: suspend () -> Pair<Boolean, Boolean> = { true to true },
+    private val gitHubRepository: com.atoncode.app.core.github.GitHubRepository? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     val toolRegistry = AgentToolRegistry(terminalEngine = terminalEngine)
     val permissionManager = AgentPermissionManager(
         rulesProvider = { store.getPermissionRules() },
-        ruleSaver = { store.upsertPermissionRule(it) }
+        ruleSaver = { store.upsertPermissionRule(it) },
+        gitHubPermissionManager = gitHubRepository?.permissionManager,
+        gitHubPermissionModeProvider = {
+            gitHubRepository?.currentPermissionMode() ?: com.atoncode.app.core.github.GitHubPermissionMode.ASK_EVERY_TIME
+        }
     )
     val undoManager = AgentUndoManager(store)
-    val toolExecutor = AgentToolExecutor(toolRegistry, store, permissionManager)
+    val toolExecutor = AgentToolExecutor(
+        registry = toolRegistry,
+        store = store,
+        permissionManager = permissionManager,
+        gitHubAuditLogger = { ghTool, summary, status, decision, err ->
+            val repoName = gitHubRepository?.selectedRepo?.value?.fullName
+            val acctId = gitHubRepository?.authManager?.getActiveAccount()?.id
+            gitHubRepository?.permissionManager?.recordOperation(
+                accountId = acctId,
+                repoFullName = repoName,
+                category = ghTool.githubCategory,
+                operationName = ghTool.name,
+                targetSummary = summary,
+                status = status,
+                approvalDecision = decision,
+                errorMessage = err
+            )
+        }
+    )
     val loopController = AgentLoopController(
         store = store,
         toolRegistry = toolRegistry,
@@ -76,7 +111,9 @@ class AgentRunManager(
         maxIterations: Int = 15,
         autoFallbackEnabled: Boolean = true,
         maxHistoryMessages: Int = 24,
-        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW
+        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+        visibleUserMessage: String? = null,
+        resolvedCommand: ResolvedCommandContext? = null
     ) {
         if (activeJobs[sessionId]?.isActive == true) return
         val job = scope.launch {
@@ -89,7 +126,7 @@ class AgentRunManager(
                     id = UUID.randomUUID().toString(),
                     sessionId = sessionId,
                     role = "user",
-                    content = prompt,
+                    content = visibleUserMessage?.takeIf { it.isNotBlank() } ?: prompt,
                     attachmentSummary = attachmentSummary,
                     status = MessageStatus.COMPLETED,
                     createdAt = now
@@ -103,7 +140,8 @@ class AgentRunManager(
                 maxIterations = maxIterations,
                 autoFallbackEnabled = autoFallbackEnabled,
                 maxHistoryMessages = maxHistoryMessages,
-                contextStrategy = contextStrategy
+                contextStrategy = contextStrategy,
+                resolvedCommand = resolvedCommand
             )
         }
         activeJobs[sessionId] = job
@@ -217,13 +255,48 @@ class AgentRunManager(
         autoFallbackEnabled: Boolean,
         maxHistoryMessages: Int,
         contextStrategy: ContextStrategy,
-        forcedMode: AgentMode? = null
+        forcedMode: AgentMode? = null,
+        resolvedCommand: ResolvedCommandContext? = null
     ) {
         val session = store.getSession(sessionId) ?: return
         val mode = forcedMode ?: runCatching { AgentMode.valueOf(session.agentMode) }.getOrDefault(AgentMode.BUILD)
         val project = session.projectId?.let { store.getProject(it) }
         val storage = session.projectId?.let { storageResolver(it) }
         val taskId = UUID.randomUUID().toString()
+
+        val activeSkills = skillRepository?.resolveActiveSkills(
+            SkillExecutionContext(
+                userPrompt = prompt,
+                projectName = project?.name ?: session.projectName,
+                projectDescription = project?.description
+            )
+        )?.activeSkills.orEmpty()
+
+        val dynamicTools = buildList<AgentTool> {
+            val searchCfg = webSearchRepository?.currentConfig()
+            if (searchCfg?.enabled == true && webSearchRepository != null) {
+                add(WebSearchAgentTool { q, count -> webSearchRepository.search(q, count) })
+            }
+            val mcpMgr = mcpServerManager
+            if (mcpMgr != null) {
+                val mcpTools = mcpMgr.refreshToolIndex()
+                mcpTools.forEach { reg ->
+                    add(McpAgentTool(reg) { sId, rName, args -> mcpMgr.invokeTool(sId, rName, args) })
+                }
+            }
+            val ghRepo = gitHubRepository
+            if (ghRepo != null) {
+                val selectedGhRepo = ghRepo.selectedRepo.value ?: ghRepo.refreshSelectedRepositoryIfConfigured()
+                val ghPermMode = ghRepo.currentPermissionMode()
+                addAll(
+                    ghRepo.toolRegistry.buildToolsForAgentSession(
+                        agentMode = mode,
+                        permissionMode = ghPermMode,
+                        selectedRepo = selectedGhRepo
+                    )
+                )
+            }
+        }
 
         val execContext = AgentExecutionContext(
             sessionId = sessionId,
@@ -237,7 +310,21 @@ class AgentRunManager(
             permissionMode = permissionMode,
             maxIterations = maxIterations.coerceIn(1, 50),
             autoFallbackEnabled = autoFallbackEnabled,
-            maxHistoryMessages = maxHistoryMessages
+            maxHistoryMessages = maxHistoryMessages,
+            activeSkills = activeSkills,
+            resolvedCommand = resolvedCommand,
+            dynamicTools = dynamicTools
+        )
+
+        val (bgWorkEnabled, bgNotifEnabled) = runCatching { backgroundPrefsProvider() }.getOrDefault(true to true)
+        val bgTask = backgroundCoordinator?.beginTask(
+            sessionId = sessionId,
+            projectId = project?.id,
+            agentTaskId = taskId,
+            title = resolvedCommand?.commandName?.let { "$it · ${project?.name ?: session.title}" }
+                ?: (project?.name ?: session.title),
+            maxIterations = execContext.maxIterations,
+            backgroundWorkEnabled = bgWorkEnabled
         )
 
         updateState(sessionId) {
@@ -252,13 +339,29 @@ class AgentRunManager(
             )
         }
 
+        var terminalBgStatus = BackgroundTaskStatus.COMPLETED
+        var terminalBgSummary = "Finished"
+        var terminalBgError: String? = null
+
         try {
-            loopController.runTask(
+            val finishedTask = loopController.runTask(
                 context = execContext,
                 userPrompt = prompt,
                 attachments = attachments,
                 contextStrategy = contextStrategy,
-                onEvent = { event -> handleEvent(sessionId, event) },
+                onEvent = { event ->
+                    handleEvent(sessionId, event)
+                    if (bgTask != null && event is AgentEvent.StatusUpdated) {
+                        scope.launch {
+                            backgroundCoordinator?.updateProgress(
+                                bgTaskId = bgTask.id,
+                                progressText = event.statusText,
+                                iteration = event.iteration,
+                                backgroundWorkEnabled = bgWorkEnabled
+                            )
+                        }
+                    }
+                },
                 approvalRequester = { req ->
                     val deferred = CompletableDeferred<PermissionDecision>()
                     pendingApprovals[req.approvalId] = deferred
@@ -277,7 +380,40 @@ class AgentRunManager(
                     }
                 }
             )
+            terminalBgStatus = when (finishedTask.status) {
+                AgentTaskStatus.CANCELLED -> BackgroundTaskStatus.CANCELLED
+                AgentTaskStatus.FAILED -> BackgroundTaskStatus.FAILED
+                else -> BackgroundTaskStatus.COMPLETED
+            }
+            terminalBgSummary = when (finishedTask.status) {
+                AgentTaskStatus.PLAN_READY -> "Plan ready (${finishedTask.toolCallsCount} tool calls)"
+                AgentTaskStatus.COMPLETED -> "Completed (${finishedTask.toolCallsCount} tool calls)"
+                AgentTaskStatus.PARTIAL -> "Partially completed"
+                AgentTaskStatus.CANCELLED -> "Stopped by user"
+                else -> "Failed"
+            }
+            terminalBgError = finishedTask.errorSummary
+        } catch (ce: CancellationException) {
+            terminalBgStatus = BackgroundTaskStatus.CANCELLED
+            terminalBgSummary = "Stopped by user"
+            throw ce
+        } catch (t: Throwable) {
+            terminalBgStatus = BackgroundTaskStatus.FAILED
+            terminalBgSummary = "Agent failed"
+            terminalBgError = t.message
+            throw t
         } finally {
+            if (bgTask != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    backgroundCoordinator?.finishTask(
+                        bgTaskId = bgTask.id,
+                        status = terminalBgStatus,
+                        summaryText = terminalBgSummary,
+                        errorMessage = terminalBgError,
+                        notificationsEnabled = bgNotifEnabled
+                    )
+                }
+            }
             activeJobs.remove(sessionId)
             _streamingPreviewBySession.update { it - sessionId }
             updateState(sessionId) { prev ->

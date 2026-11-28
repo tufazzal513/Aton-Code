@@ -60,6 +60,9 @@ import com.atoncode.app.feature.settings.SettingsScreen
 import com.atoncode.app.feature.settings.SettingsViewModel
 import com.atoncode.app.feature.terminal.TerminalScreen
 import com.atoncode.app.feature.terminal.TerminalViewModel
+import com.atoncode.app.feature.github.GitHubControlCenterScreen
+import com.atoncode.app.feature.github.GitHubSection
+import com.atoncode.app.feature.github.GitHubViewModel
 
 private data class TopLevelTab(
     val route: Any,
@@ -215,6 +218,9 @@ fun AtonNavHost(
                             },
                             onOpenTerminal = { projectId ->
                                 navController.navigate(TerminalRoute(projectId = projectId))
+                            },
+                            onOpenGitHub = {
+                                navController.navigate(GitHubRoute())
                             }
                         )
                     }
@@ -275,6 +281,9 @@ fun AtonNavHost(
                             },
                             onOpenTerminal = {
                                 navController.navigate(TerminalRoute())
+                            },
+                            onOpenGitHub = {
+                                navController.navigate(GitHubRoute())
                             }
                         )
                     }
@@ -392,6 +401,27 @@ fun AtonNavHost(
                             )
                         )
                         ModelsScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<GitHubRoute> { entry ->
+                        val route = entry.toRoute<GitHubRoute>()
+                        val vm: GitHubViewModel = viewModel(
+                            factory = GitHubViewModel.Factory(
+                                repository = container.repository,
+                                preferencesRepository = container.preferencesRepository
+                            )
+                        )
+                        androidx.compose.runtime.LaunchedEffect(route.initialSection) {
+                            route.initialSection?.let { secName ->
+                                runCatching { GitHubSection.valueOf(secName) }.getOrNull()?.let { sec ->
+                                    vm.navigateTo(sec, clearStack = true)
+                                }
+                            }
+                        }
+                        GitHubControlCenterScreen(
                             viewModel = vm,
                             onBack = { navController.popBackStack() }
                         )

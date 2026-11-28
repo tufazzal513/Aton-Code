@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFolderUpload
@@ -79,6 +80,7 @@ fun ProjectsScreen(
     onOpenImportProject: () -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenTerminal: (projectId: String?) -> Unit = {},
+    onOpenGitHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -106,6 +108,15 @@ fun ProjectsScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onOpenGitHub,
+                        modifier = Modifier.testTag("projects_github_action")
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Code,
+                            contentDescription = "Open GitHub Control Center"
+                        )
+                    }
                     IconButton(
                         onClick = { onOpenTerminal(null) },
                         modifier = Modifier.testTag("projects_terminal_action")

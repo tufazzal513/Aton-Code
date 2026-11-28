@@ -2,10 +2,12 @@ package com.atoncode.app.core.agent
 
 import com.atoncode.app.core.ai.ProviderToolDefinition
 import com.atoncode.app.core.ai.TokenUsage
+import com.atoncode.app.core.commands.ResolvedCommandContext
 import com.atoncode.app.core.database.AgentTaskEntity
 import com.atoncode.app.core.database.FileChangeEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
 import com.atoncode.app.core.files.ProjectStorageOperations
+import com.atoncode.app.core.skills.ActivatedSkillPrompt
 import com.atoncode.app.core.terminal.TerminalApprovalDecision
 import com.atoncode.app.core.terminal.TerminalApprovalRequest
 import com.atoncode.app.domain.model.AgentMode
@@ -25,7 +27,13 @@ enum class ToolOperationKind(
     EDIT(isMutating = true, defaultCategory = PermissionCategory.EDIT_FILES),
     RENAME(isMutating = true, defaultCategory = PermissionCategory.RENAME_FILES),
     DELETE(isMutating = true, defaultCategory = PermissionCategory.DELETE_FILES),
-    COMMAND(isMutating = true, defaultCategory = PermissionCategory.EXECUTE_COMMANDS)
+    COMMAND(isMutating = true, defaultCategory = PermissionCategory.EXECUTE_COMMANDS),
+    WEB_SEARCH(isMutating = false, defaultCategory = PermissionCategory.NETWORK_REQUESTS),
+    MCP_READ(isMutating = false, defaultCategory = PermissionCategory.MCP_TOOLS),
+    MCP_ACTION(isMutating = true, defaultCategory = PermissionCategory.MCP_TOOLS),
+    GITHUB_READ(isMutating = false, defaultCategory = PermissionCategory.GITHUB_READ),
+    GITHUB_WRITE(isMutating = true, defaultCategory = PermissionCategory.GITHUB_WRITE),
+    GITHUB_ADMIN(isMutating = true, defaultCategory = PermissionCategory.GITHUB_ADMIN)
 }
 
 data class AgentToolResult(
@@ -68,7 +76,10 @@ data class AgentExecutionContext(
     val toolTimeoutMs: Long = 15_000L,
     val autoFallbackEnabled: Boolean = true,
     val maxHistoryMessages: Int = 24,
-    val terminalApprovalRequester: (suspend (TerminalApprovalRequest) -> TerminalApprovalDecision)? = null
+    val terminalApprovalRequester: (suspend (TerminalApprovalRequest) -> TerminalApprovalDecision)? = null,
+    val activeSkills: List<ActivatedSkillPrompt> = emptyList(),
+    val resolvedCommand: ResolvedCommandContext? = null,
+    val dynamicTools: List<AgentTool> = emptyList()
 )
 
 interface AgentTool {

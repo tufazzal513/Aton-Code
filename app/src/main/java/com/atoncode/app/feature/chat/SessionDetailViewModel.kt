@@ -12,6 +12,7 @@ import com.atoncode.app.core.ai.ChatImageAttachmentHelper
 import com.atoncode.app.core.ai.ImageSupportAssessment
 import com.atoncode.app.core.ai.ProviderAdapterRegistry
 import com.atoncode.app.core.ai.TokenUsage
+import com.atoncode.app.core.commands.CustomCommandDispatch
 import com.atoncode.app.core.database.AgentTaskEntity
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.CustomCommandEntity
@@ -64,7 +65,9 @@ data class SessionDetailUiState(
     val knownContextWindow: Int? = null,
     val activeContextNotice: String? = null,
     val isSummarizing: Boolean = false,
-    val snackbarEvent: String? = null
+    val snackbarEvent: String? = null,
+    val backgroundNotificationsEnabled: Boolean = true,
+    val backgroundWorkEnabled: Boolean = true
 )
 
 private data class StreamingRuntimeState(
@@ -115,7 +118,9 @@ class SessionDetailViewModel(
             commands = commands.filter { it.isEnabled },
             contextStrategy = prefs.contextStrategy,
             contextLimit = prefs.contextCompactionLimit,
-            permissionMode = prefs.permissionMode
+            permissionMode = prefs.permissionMode,
+            backgroundWorkEnabled = prefs.backgroundWorkEnabled,
+            backgroundNotificationsEnabled = prefs.backgroundNotificationsEnabled
         )
     }
 
@@ -181,7 +186,9 @@ class SessionDetailViewModel(
             knownContextWindow = modelEntity?.contextWindow,
             activeContextNotice = stream.activeContextNotice,
             isSummarizing = stream.isSummarizing,
-            snackbarEvent = stream.snackbarEvent
+            snackbarEvent = stream.snackbarEvent,
+            backgroundNotificationsEnabled = cfg.backgroundNotificationsEnabled,
+            backgroundWorkEnabled = cfg.backgroundWorkEnabled
         )
     }.stateIn(
         scope = viewModelScope,
@@ -204,7 +211,9 @@ class SessionDetailViewModel(
         val commands: List<CustomCommandEntity>,
         val contextStrategy: ContextStrategy,
         val contextLimit: Int,
-        val permissionMode: PermissionMode
+        val permissionMode: PermissionMode,
+        val backgroundWorkEnabled: Boolean,
+        val backgroundNotificationsEnabled: Boolean
     )
 
     fun sendPrompt(promptText: String) {
@@ -219,21 +228,62 @@ class SessionDetailViewModel(
             return
         }
 
-        val effectivePrompt = trimmed.ifBlank { "Analyze the attached image." }
-        runtimeState.value = runtimeState.value.copy(pendingAttachments = emptyList(), attachmentWarning = null)
+        val effectiveRawPrompt = trimmed.ifBlank { "Analyze the attached image." }
+        val activeSession = uiState.value.session
+        val modeLabel = runCatching {
+            AgentMode.valueOf(activeSession?.agentMode ?: AgentMode.BUILD.name).label
+        }.getOrDefault("Build")
 
         viewModelScope.launch {
-            val prefs = preferencesRepository.preferencesFlow.first()
-            repository.agentRunManager.startAgentPrompt(
-                sessionId = sessionId,
-                prompt = effectivePrompt,
-                attachments = attachments,
-                permissionMode = prefs.permissionMode,
-                maxIterations = prefs.maxAgentIterations,
-                autoFallbackEnabled = prefs.autoKeyFallback,
-                maxHistoryMessages = prefs.contextCompactionLimit,
-                contextStrategy = prefs.contextStrategy
-            )
+            when (
+                val dispatch = repository.customCommandExecutor.prepareDispatch(
+                    rawInput = effectiveRawPrompt,
+                    projectName = activeSession?.projectName,
+                    agentModeLabel = modeLabel
+                )
+            ) {
+                is CustomCommandDispatch.RejectedDisabled -> {
+                    runtimeState.value = runtimeState.value.copy(snackbarEvent = dispatch.message)
+                    return@launch
+                }
+                is CustomCommandDispatch.ExecuteCommand -> {
+                    runtimeState.value = runtimeState.value.copy(
+                        pendingAttachments = emptyList(),
+                        attachmentWarning = null
+                    )
+                    val prefs = preferencesRepository.preferencesFlow.first()
+                    repository.agentRunManager.startAgentPrompt(
+                        sessionId = sessionId,
+                        prompt = dispatch.context.expandedPrompt,
+                        attachments = attachments,
+                        permissionMode = prefs.permissionMode,
+                        maxIterations = prefs.maxAgentIterations,
+                        autoFallbackEnabled = prefs.autoKeyFallback,
+                        maxHistoryMessages = prefs.contextCompactionLimit,
+                        contextStrategy = prefs.contextStrategy,
+                        visibleUserMessage = dispatch.context.rawUserMessage,
+                        resolvedCommand = dispatch.context
+                    )
+                }
+                is CustomCommandDispatch.ExecutePlainPrompt -> {
+                    runtimeState.value = runtimeState.value.copy(
+                        pendingAttachments = emptyList(),
+                        attachmentWarning = null,
+                        snackbarEvent = dispatch.infoNotice
+                    )
+                    val prefs = preferencesRepository.preferencesFlow.first()
+                    repository.agentRunManager.startAgentPrompt(
+                        sessionId = sessionId,
+                        prompt = dispatch.promptText,
+                        attachments = attachments,
+                        permissionMode = prefs.permissionMode,
+                        maxIterations = prefs.maxAgentIterations,
+                        autoFallbackEnabled = prefs.autoKeyFallback,
+                        maxHistoryMessages = prefs.contextCompactionLimit,
+                        contextStrategy = prefs.contextStrategy
+                    )
+                }
+            }
         }
     }
 

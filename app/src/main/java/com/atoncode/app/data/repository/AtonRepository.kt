@@ -13,9 +13,13 @@ import com.atoncode.app.core.ai.ProviderError
 import com.atoncode.app.core.ai.ProviderErrorType
 import com.atoncode.app.core.ai.ProviderException
 import com.atoncode.app.core.ai.ProviderValidator
+import com.atoncode.app.core.background.BackgroundExecutionCoordinator
+import com.atoncode.app.core.background.BackgroundPlatformBridge
+import com.atoncode.app.core.commands.CustomCommandExecutor
 import com.atoncode.app.core.database.AgentTaskEntity
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.AtonDatabase
+import com.atoncode.app.core.database.BackgroundTaskEntity
 import com.atoncode.app.core.database.CustomCommandEntity
 import com.atoncode.app.core.database.FileChangeEntity
 import com.atoncode.app.core.database.McpServerEntity
@@ -27,11 +31,16 @@ import com.atoncode.app.core.database.ProviderConnectionEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.database.SessionEntity
 import com.atoncode.app.core.database.SkillEntity
+import com.atoncode.app.core.database.TerminalHistoryEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
 import com.atoncode.app.core.files.ProjectFileManager
 import com.atoncode.app.core.files.ProjectStorageOperations
 import com.atoncode.app.core.files.SafProjectStorageBackend
+import com.atoncode.app.core.mcp.McpServerManager
+import com.atoncode.app.core.mcp.McpServerRepository
+import com.atoncode.app.core.search.WebSearchRepository
 import com.atoncode.app.core.security.SecureKeyStore
+import com.atoncode.app.core.skills.SkillRepository
 import com.atoncode.app.core.terminal.AndroidShellBackend
 import com.atoncode.app.core.terminal.RoomTerminalHistoryStore
 import com.atoncode.app.core.terminal.TerminalBackend
@@ -41,13 +50,14 @@ import com.atoncode.app.core.terminal.TerminalHistoryRepository
 import com.atoncode.app.core.terminal.TerminalPermissionManager
 import com.atoncode.app.core.terminal.TerminalProcessManager
 import com.atoncode.app.core.terminal.TerminalSessionManager
-import com.atoncode.app.core.database.TerminalHistoryEntity
+import com.atoncode.app.data.preferences.UserPreferencesRepository
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ApiProtocol
 import com.atoncode.app.domain.model.ConnectionStatus
 import com.atoncode.app.domain.model.ContextStrategy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -62,7 +72,9 @@ class AtonRepository(
     appFilesDir: File = File(System.getProperty("java.io.tmpdir") ?: "/tmp", "aton_files"),
     appCacheDir: File = File(System.getProperty("java.io.tmpdir") ?: "/tmp", "aton_cache"),
     terminalBackend: TerminalBackend = AndroidShellBackend(),
-    terminalConfigProvider: suspend () -> TerminalEngineConfig = { TerminalEngineConfig() }
+    terminalConfigProvider: suspend () -> TerminalEngineConfig = { TerminalEngineConfig() },
+    private val preferencesRepository: UserPreferencesRepository? = null,
+    backgroundPlatformBridge: BackgroundPlatformBridge? = null
 ) {
     val chatRepository: ChatRepository = ChatRepository(
         db = db,
@@ -91,13 +103,48 @@ class AtonRepository(
         configProvider = terminalConfigProvider
     )
 
+    val skillRepository: SkillRepository = SkillRepository(db.skillDao())
+    val customCommandExecutor: CustomCommandExecutor = CustomCommandExecutor(db.customCommandDao())
+    val mcpServerRepository: McpServerRepository = McpServerRepository(db.mcpServerDao(), keyStore)
+    val mcpServerManager: McpServerManager = McpServerManager(
+        repository = mcpServerRepository,
+        reservedBuiltInToolNames = { agentRunManager.toolRegistry.builtInToolNames() }
+    )
+    val webSearchRepository: WebSearchRepository? = preferencesRepository?.let {
+        WebSearchRepository(preferencesRepository = it, keyStore = keyStore)
+    }
+    val backgroundCoordinator: BackgroundExecutionCoordinator? = backgroundPlatformBridge?.let { bridge ->
+        BackgroundExecutionCoordinator(
+            dao = db.backgroundTaskDao(),
+            platformBridge = bridge,
+            onCancelSessionRequested = { sessionId -> agentRunManager.stopAgent(sessionId) }
+        )
+    }
+
+    val gitHubRepository: com.atoncode.app.core.github.GitHubRepository =
+        com.atoncode.app.core.github.GitHubRepository(
+            db = db,
+            keyStore = keyStore,
+            preferencesRepository = preferencesRepository
+        )
+
     val agentRunManager: AgentRunManager = AgentRunManager(
         store = RoomAgentStore(db),
         secretRetriever = { keyId -> keyStore.retrieveSecret(keyId) },
         adapterRegistry = adapterRegistry,
         storageResolver = { projectId -> resolveProjectStorage(projectId) },
         keySelectionManager = keySelectionManager,
-        terminalEngine = terminalEngine
+        terminalEngine = terminalEngine,
+        skillRepository = skillRepository,
+        webSearchRepository = webSearchRepository,
+        mcpServerManager = mcpServerManager,
+        backgroundCoordinator = backgroundCoordinator,
+        backgroundPrefsProvider = {
+            val prefs = preferencesRepository?.preferencesFlow?.first()
+            if (prefs == null) true to true
+            else prefs.backgroundWorkEnabled to prefs.backgroundNotificationsEnabled
+        },
+        gitHubRepository = gitHubRepository
     )
 
     // Terminal History
@@ -795,7 +842,7 @@ class AtonRepository(
         db.modelDao().deleteById(modelId)
     }
 
-    // Permissions, Commands, Skills, MCP
+    // Permissions, Commands, Skills, MCP, Background Tasks
     val permissionRules: Flow<List<PermissionRuleEntity>> = db.permissionRuleDao().observeAll()
     suspend fun upsertPermissionRule(rule: PermissionRuleEntity) = db.permissionRuleDao().upsert(rule)
     suspend fun deletePermissionRule(id: String) = db.permissionRuleDao().deleteById(id)
@@ -809,6 +856,11 @@ class AtonRepository(
     suspend fun deleteSkill(id: String) = db.skillDao().deleteById(id)
 
     val mcpServers: Flow<List<McpServerEntity>> = db.mcpServerDao().observeAll()
-    suspend fun upsertMcpServer(server: McpServerEntity) = db.mcpServerDao().upsert(server)
-    suspend fun deleteMcpServer(id: String) = db.mcpServerDao().deleteById(id)
+    suspend fun upsertMcpServer(server: McpServerEntity) = mcpServerRepository.upsertRaw(server)
+    suspend fun deleteMcpServer(id: String) = mcpServerManager.deleteServer(id)
+
+    val backgroundTasks: Flow<List<BackgroundTaskEntity>> =
+        backgroundCoordinator?.allTasks ?: db.backgroundTaskDao().observeAll()
+    val activeBackgroundTasks: Flow<List<BackgroundTaskEntity>> =
+        backgroundCoordinator?.activeTasks ?: emptyFlow()
 }

@@ -42,3 +42,8 @@ data class TerminalRoute(
     val workingDirectory: String? = null
 )
 
+@Serializable
+data class GitHubRoute(
+    val initialSection: String? = null
+)
+

@@ -1,11 +1,15 @@
 package com.atoncode.app.feature.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -101,6 +105,15 @@ fun SessionDetailScreen(
     var showContextDialog by remember { mutableStateOf(false) }
     var showTaskHistory by remember { mutableStateOf(false) }
     var showPermissionModePicker by remember { mutableStateOf(false) }
+    var promptedNotifPermission by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            viewModel.postFeedback("Notification permission denied; agent tasks still run while active in foreground.")
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -307,6 +320,15 @@ fun SessionDetailScreen(
                 onOpenContextSettings = { showContextDialog = true },
                 onOpenProviders = onOpenProviders,
                 onSend = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !promptedNotifPermission &&
+                        uiState.backgroundWorkEnabled &&
+                        uiState.backgroundNotificationsEnabled &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        promptedNotifPermission = true
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                     viewModel.sendPrompt(inputText)
                     inputText = ""
                 },

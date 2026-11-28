@@ -79,7 +79,10 @@ enum class PermissionCategory(val label: String, val description: String) {
     EXECUTE_COMMANDS("Execute commands", "Allow executing supported shell/runtime commands"),
     EXTERNAL_FILES("Access external files", "Allow accessing files outside the active project folder"),
     NETWORK_REQUESTS("Network requests", "Allow outbound web search or external HTTP requests"),
-    MCP_TOOLS("MCP tool execution", "Allow invoking tools exposed by connected MCP servers")
+    MCP_TOOLS("MCP tool execution", "Allow invoking tools exposed by connected MCP servers"),
+    GITHUB_READ("GitHub read access", "Allow reading GitHub account, repositories, files, PRs, issues, actions, releases, and gists"),
+    GITHUB_WRITE("GitHub write operations", "Allow creating/editing files, branches, commits, PRs, issues, or gists on GitHub"),
+    GITHUB_ADMIN("GitHub high-impact & admin actions", "Allow pushing, merging PRs, deleting files/branches/tags, triggering workflows, releases, and repo settings")
 }
 
 enum class PermissionDecision(val label: String) {

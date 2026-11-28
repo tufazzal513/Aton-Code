@@ -125,7 +125,8 @@ class AgentLoopController(
         val useStructuredFallback = !nativeToolSupport && structuredFallbackAllowed
         val toolsEnabled = nativeToolSupport || useStructuredFallback
 
-        val activeTools = if (toolsEnabled) toolRegistry.toolsForMode(context.agentMode) else emptyList()
+        val effectiveRegistry = toolRegistry.withDynamicTools(context.dynamicTools)
+        val activeTools = if (toolsEnabled) effectiveRegistry.toolsForMode(context.agentMode) else emptyList()
         val providerToolDefs = if (nativeToolSupport) activeTools.map { it.toProviderDefinition() } else emptyList()
         val systemPrompt = AgentPromptBuilder.buildSystemPrompt(
             context = context,
@@ -452,9 +453,10 @@ class AgentLoopController(
                         consecutiveDuplicates = 0
                     }
 
-                    val toolMeta = toolRegistry.getTool(call.name)
+                    val toolMeta = effectiveRegistry.getTool(call.name)
                     val phase = when (toolMeta?.operationKind) {
-                        ToolOperationKind.CREATE, ToolOperationKind.EDIT, ToolOperationKind.RENAME, ToolOperationKind.DELETE -> AgentPhase.APPLYING_CHANGES
+                        ToolOperationKind.CREATE, ToolOperationKind.EDIT, ToolOperationKind.RENAME, ToolOperationKind.DELETE,
+                        ToolOperationKind.GITHUB_WRITE, ToolOperationKind.GITHUB_ADMIN -> AgentPhase.APPLYING_CHANGES
                         else -> AgentPhase.INSPECTING
                     }
                     onEvent(

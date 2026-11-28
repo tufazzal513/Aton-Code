@@ -36,7 +36,14 @@ data class ToolExecutionSessionState(
 class AgentToolExecutor(
     private val registry: AgentToolRegistry,
     private val store: AgentStore,
-    private val permissionManager: AgentPermissionManager
+    private val permissionManager: AgentPermissionManager,
+    private val gitHubAuditLogger: (suspend (
+        tool: com.atoncode.app.core.github.GitHubAgentTool,
+        targetSummary: String,
+        status: String,
+        approvalDecision: String?,
+        errorMessage: String?
+    ) -> Unit)? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -53,7 +60,7 @@ class AgentToolExecutor(
     ): AgentToolResult {
         val startedAt = System.currentTimeMillis()
         val executionId = UUID.randomUUID().toString()
-        val tool = registry.getTool(call.name)
+        val tool = context.dynamicTools.firstOrNull { it.name == call.name } ?: registry.getTool(call.name)
 
         if (tool == null) {
             val err = "Unknown tool '${call.name}'. Only registered project tools may be invoked."
@@ -134,10 +141,11 @@ class AgentToolExecutor(
         val summary = tool.summarizeCall(parsedArgs)
 
         val initialStatus = when (tool.operationKind) {
-            ToolOperationKind.READ, ToolOperationKind.ANALYZE -> ToolExecutionStatus.READING_FILE
-            ToolOperationKind.SEARCH -> ToolExecutionStatus.SEARCHING_PROJECT
+            ToolOperationKind.READ, ToolOperationKind.ANALYZE, ToolOperationKind.MCP_READ, ToolOperationKind.GITHUB_READ -> ToolExecutionStatus.READING_FILE
+            ToolOperationKind.SEARCH, ToolOperationKind.WEB_SEARCH -> ToolExecutionStatus.SEARCHING_PROJECT
             ToolOperationKind.CREATE -> ToolExecutionStatus.WRITING_FILE
-            ToolOperationKind.EDIT, ToolOperationKind.RENAME, ToolOperationKind.DELETE -> ToolExecutionStatus.EDITING_FILE
+            ToolOperationKind.EDIT, ToolOperationKind.RENAME, ToolOperationKind.DELETE, ToolOperationKind.MCP_ACTION,
+            ToolOperationKind.GITHUB_WRITE, ToolOperationKind.GITHUB_ADMIN -> ToolExecutionStatus.EDITING_FILE
             ToolOperationKind.COMMAND -> ToolExecutionStatus.RUNNING_COMMAND
         }
 
@@ -261,7 +269,10 @@ class AgentToolExecutor(
                     diffPreview = diffPreview,
                     isSensitivePath = eval.isSensitivePath,
                     isBulkOperation = eval.isBulkOperation,
-                    allowAlwaysOption = !eval.isSensitivePath && tool.operationKind != ToolOperationKind.DELETE
+                    allowAlwaysOption = !eval.isSensitivePath &&
+                        tool.operationKind != ToolOperationKind.DELETE &&
+                        (tool !is com.atoncode.app.core.github.GitHubAgentTool ||
+                            (!tool.githubCategory.alwaysRequireExplicitApproval && tool.name != "github_delete_branch"))
                 )
                 onEvent(AgentEvent.ApprovalRequested(approvalRequest))
 
@@ -346,6 +357,17 @@ class AgentToolExecutor(
                 completedAt = finishedAt
             )
             store.upsertToolExecution(completedExec)
+            if (tool is com.atoncode.app.core.github.GitHubAgentTool) {
+                runCatching {
+                    gitHubAuditLogger?.invoke(
+                        tool,
+                        summary,
+                        completedExec.status,
+                        completedExec.approvalDecision,
+                        completedExec.errorMessage
+                    )
+                }
+            }
             onEvent(AgentEvent.ToolFinished(completedExec, persistedChange))
             toolResult.copy(durationMs = finishedAt - startedAt)
         } catch (ce: CancellationException) {
@@ -404,7 +426,7 @@ class AgentToolExecutor(
 
     companion object {
         private val secretPattern = Regex(
-            "(?:sk-[A-Za-z0-9_\\-]{12,}|AIza[0-9A-Za-z_\\-]{20,}|Bearer\\s+[A-Za-z0-9._\\-]{12,})",
+            "(?:sk-[A-Za-z0-9_\\-]{12,}|AIza[0-9A-Za-z_\\-]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\\s+[A-Za-z0-9._\\-]{12,})",
             RegexOption.IGNORE_CASE
         )
 

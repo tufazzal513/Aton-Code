@@ -29,9 +29,15 @@ import kotlinx.coroutines.launch
         McpServerEntity::class,
         CustomCommandEntity::class,
         SkillEntity::class,
-        TerminalHistoryEntity::class
+        TerminalHistoryEntity::class,
+        BackgroundTaskEntity::class,
+        GitHubAccountEntity::class,
+        GitHubRepositoryEntity::class,
+        GitHubBranchEntity::class,
+        GitHubOperationHistoryEntity::class,
+        GitHubPermissionEntity::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = false
 )
 abstract class AtonDatabase : RoomDatabase() {
@@ -50,6 +56,12 @@ abstract class AtonDatabase : RoomDatabase() {
     abstract fun customCommandDao(): CustomCommandDao
     abstract fun skillDao(): SkillDao
     abstract fun terminalHistoryDao(): TerminalHistoryDao
+    abstract fun backgroundTaskDao(): BackgroundTaskDao
+    abstract fun githubAccountDao(): GitHubAccountDao
+    abstract fun githubRepositoryDao(): GitHubRepositoryDao
+    abstract fun githubBranchDao(): GitHubBranchDao
+    abstract fun githubOperationHistoryDao(): GitHubOperationHistoryDao
+    abstract fun githubPermissionDao(): GitHubPermissionDao
 
     companion object {
         @Volatile
@@ -214,6 +226,155 @@ abstract class AtonDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN authHeaderPreview TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN allowLocalNetwork INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN protocolVersion TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN serverNameRemote TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN serverVersion TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN capabilitiesJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN discoveredToolsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN discoveredResourcesJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN discoveredPromptsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN toolPermissionsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN lastError TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE mcp_servers ADD COLUMN lastConnectedAt INTEGER DEFAULT NULL")
+
+                db.execSQL("ALTER TABLE custom_commands ADD COLUMN placeholderHint TEXT NOT NULL DEFAULT '{{input}}'")
+                db.execSQL("ALTER TABLE custom_commands ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE skills ADD COLUMN sourceFormat TEXT NOT NULL DEFAULT 'PLAIN'")
+                db.execSQL("ALTER TABLE skills ADD COLUMN rawMarkdown TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE skills ADD COLUMN priority INTEGER NOT NULL DEFAULT 50")
+                db.execSQL("ALTER TABLE skills ADD COLUMN triggersJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE skills ADD COLUMN tokenBudgetChars INTEGER NOT NULL DEFAULT 2400")
+                db.execSQL("ALTER TABLE skills ADD COLUMN isValid INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE skills ADD COLUMN validationError TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE skills ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS background_tasks (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        sessionId TEXT NOT NULL,
+                        projectId TEXT,
+                        taskId TEXT,
+                        title TEXT NOT NULL,
+                        executionKind TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        progressText TEXT NOT NULL,
+                        iteration INTEGER NOT NULL,
+                        maxIterations INTEGER NOT NULL,
+                        errorMessage TEXT,
+                        workRequestId TEXT,
+                        createdAt INTEGER NOT NULL,
+                        startedAt INTEGER,
+                        completedAt INTEGER,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS github_accounts (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        login TEXT NOT NULL,
+                        displayName TEXT NOT NULL,
+                        email TEXT NOT NULL,
+                        avatarUrl TEXT NOT NULL,
+                        profileUrl TEXT NOT NULL,
+                        authMethod TEXT NOT NULL,
+                        scopesCsv TEXT NOT NULL,
+                        clientId TEXT NOT NULL,
+                        maskedTokenPreview TEXT NOT NULL,
+                        tokenExpiresAt INTEGER,
+                        isConnected INTEGER NOT NULL,
+                        statusMessage TEXT NOT NULL,
+                        lastVerifiedAt INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS github_repositories (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        numericId INTEGER NOT NULL,
+                        owner TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        fullName TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        homepageUrl TEXT NOT NULL,
+                        defaultBranch TEXT NOT NULL,
+                        isPrivate INTEGER NOT NULL,
+                        isFork INTEGER NOT NULL,
+                        isArchived INTEGER NOT NULL,
+                        language TEXT NOT NULL,
+                        topicsCsv TEXT NOT NULL,
+                        stargazersCount INTEGER NOT NULL,
+                        openIssuesCount INTEGER NOT NULL,
+                        canAdmin INTEGER NOT NULL,
+                        canPush INTEGER NOT NULL,
+                        canPull INTEGER NOT NULL,
+                        ownerType TEXT NOT NULL,
+                        htmlUrl TEXT NOT NULL,
+                        updatedAtIso TEXT NOT NULL,
+                        syncedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS github_branches (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        repoFullName TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        commitSha TEXT NOT NULL,
+                        isProtected INTEGER NOT NULL,
+                        isDefault INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS github_operation_history (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        accountLogin TEXT NOT NULL,
+                        repoFullName TEXT NOT NULL,
+                        branch TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        operationName TEXT NOT NULL,
+                        targetResource TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        riskLevel TEXT NOT NULL,
+                        approvalStatus TEXT NOT NULL,
+                        executionStatus TEXT NOT NULL,
+                        errorMessage TEXT,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS github_permissions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        category TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        decision TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AtonDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
@@ -226,7 +387,7 @@ abstract class AtonDatabase : RoomDatabase() {
                 AtonDatabase::class.java,
                 "aton_code.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -283,7 +444,10 @@ abstract class AtonDatabase : RoomDatabase() {
                 PermissionRuleEntity("global_exec", PermissionCategory.EXECUTE_COMMANDS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
                 PermissionRuleEntity("global_ext", PermissionCategory.EXTERNAL_FILES.name, "GLOBAL", PermissionDecision.DENY.name),
                 PermissionRuleEntity("global_net", PermissionCategory.NETWORK_REQUESTS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
-                PermissionRuleEntity("global_mcp", PermissionCategory.MCP_TOOLS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name)
+                PermissionRuleEntity("global_mcp", PermissionCategory.MCP_TOOLS.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
+                PermissionRuleEntity("global_gh_read", PermissionCategory.GITHUB_READ.name, "GLOBAL", PermissionDecision.ALWAYS_ALLOW.name),
+                PermissionRuleEntity("global_gh_write", PermissionCategory.GITHUB_WRITE.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name),
+                PermissionRuleEntity("global_gh_admin", PermissionCategory.GITHUB_ADMIN.name, "GLOBAL", PermissionDecision.ALLOW_ONCE.name)
             )
             db.permissionRuleDao().insertAllIgnore(defaultRules)
         }

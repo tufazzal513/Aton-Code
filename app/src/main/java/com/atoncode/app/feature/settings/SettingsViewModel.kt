@@ -3,7 +3,9 @@ package com.atoncode.app.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.atoncode.app.core.commands.CommandTemplateParser
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
+import com.atoncode.app.core.database.BackgroundTaskEntity
 import com.atoncode.app.core.database.CustomCommandEntity
 import com.atoncode.app.core.database.McpServerEntity
 import com.atoncode.app.core.database.ModelEntity
@@ -11,6 +13,10 @@ import com.atoncode.app.core.database.PermissionRuleEntity
 import com.atoncode.app.core.database.ProviderConnectionEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.database.SkillEntity
+import com.atoncode.app.core.mcp.McpRuntimeSnapshot
+import com.atoncode.app.core.mcp.McpToolPermissionOverride
+import com.atoncode.app.core.mcp.McpToolRegistry
+import com.atoncode.app.core.mcp.McpTransportType
 import com.atoncode.app.data.preferences.UserPreferences
 import com.atoncode.app.data.preferences.UserPreferencesRepository
 import com.atoncode.app.data.repository.AtonRepository
@@ -39,8 +45,12 @@ data class SettingsUiState(
     val customCommands: List<CustomCommandEntity> = emptyList(),
     val skills: List<SkillEntity> = emptyList(),
     val mcpServers: List<McpServerEntity> = emptyList(),
+    val mcpSnapshots: Map<String, McpRuntimeSnapshot> = emptyMap(),
+    val backgroundTasks: List<BackgroundTaskEntity> = emptyList(),
     val isTestingConnection: Boolean = false,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val webSearchTestStatus: String? = null,
+    val mcpInspectOutput: String? = null
 )
 
 class SettingsViewModel(
@@ -49,6 +59,7 @@ class SettingsViewModel(
 ) : ViewModel() {
 
     private val asyncState = MutableStateFlow(Pair<Boolean, String?>(false, null))
+    private val phase7InspectState = MutableStateFlow(Pair<String?, String?>(null, null))
 
     private val configFlows = combine(
         preferencesRepository.preferencesFlow,
@@ -70,7 +81,15 @@ class SettingsViewModel(
         ToolBundle(rules, cmds, skills, mcp, async.first, async.second)
     }
 
-    val uiState: StateFlow<SettingsUiState> = combine(configFlows, toolFlows) { cfg, tools ->
+    private val phase7RuntimeFlows = combine(
+        repository.mcpServerManager.runtimeSnapshots,
+        repository.backgroundTasks,
+        phase7InspectState
+    ) { snaps, bgTasks, inspectPair ->
+        Phase7RuntimeBundle(snaps, bgTasks, inspectPair.first, inspectPair.second)
+    }
+
+    val uiState: StateFlow<SettingsUiState> = combine(configFlows, toolFlows, phase7RuntimeFlows) { cfg, tools, p7 ->
         SettingsUiState(
             preferences = cfg.prefs,
             providers = cfg.providers,
@@ -81,14 +100,24 @@ class SettingsViewModel(
             customCommands = tools.cmds,
             skills = tools.skills,
             mcpServers = tools.mcp,
+            mcpSnapshots = p7.mcpSnapshots,
+            backgroundTasks = p7.backgroundTasks,
             isTestingConnection = tools.isTesting,
-            statusMessage = tools.statusMessage
+            statusMessage = tools.statusMessage,
+            webSearchTestStatus = p7.webSearchTestStatus,
+            mcpInspectOutput = p7.mcpInspectOutput
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = SettingsUiState()
     )
+
+    val mcpToolRegistry: McpToolRegistry
+        get() = repository.mcpServerManager.toolRegistry
+
+    fun hasNotificationPermission(): Boolean =
+        repository.backgroundCoordinator?.hasNotificationPermission() ?: true
 
     private data class ConfigBundle(
         val prefs: UserPreferences,
@@ -105,6 +134,13 @@ class SettingsViewModel(
         val mcp: List<McpServerEntity>,
         val isTesting: Boolean,
         val statusMessage: String?
+    )
+
+    private data class Phase7RuntimeBundle(
+        val mcpSnapshots: Map<String, McpRuntimeSnapshot>,
+        val backgroundTasks: List<BackgroundTaskEntity>,
+        val webSearchTestStatus: String?,
+        val mcpInspectOutput: String?
     )
 
     fun setThemeMode(mode: ThemeMode) {
@@ -139,10 +175,52 @@ class SettingsViewModel(
         viewModelScope.launch { preferencesRepository.setBackgroundNotificationsEnabled(enabled) }
     }
 
-    fun setWebSearchConfig(enabled: Boolean, provider: String, apiUrl: String) {
+    fun setWebSearchConfig(
+        enabled: Boolean,
+        provider: String,
+        apiUrl: String,
+        newRawApiKey: String? = null,
+        clearApiKey: Boolean = false,
+        maxResults: Int = 5
+    ) {
         viewModelScope.launch {
-            preferencesRepository.setWebSearchConfig(enabled, provider, apiUrl)
-            asyncState.value = asyncState.value.copy(second = "Web search settings saved")
+            val repo = repository.webSearchRepository
+            if (repo != null) {
+                repo.saveConfiguration(enabled, provider, apiUrl, newRawApiKey, clearApiKey, maxResults).fold(
+                    onSuccess = { msg -> asyncState.value = asyncState.value.copy(second = msg) },
+                    onFailure = { err -> asyncState.value = asyncState.value.copy(second = err.message ?: "Invalid search config") }
+                )
+            } else {
+                preferencesRepository.setWebSearchConfig(enabled, provider, apiUrl, null, maxResults)
+                asyncState.value = asyncState.value.copy(second = "Web search settings saved")
+            }
+        }
+    }
+
+    fun testWebSearchConnection(
+        provider: String,
+        apiUrl: String,
+        candidateApiKey: String?,
+        maxResults: Int
+    ) {
+        val repo = repository.webSearchRepository ?: return
+        viewModelScope.launch {
+            asyncState.value = true to null
+            phase7InspectState.value = phase7InspectState.value.copy(first = null)
+            repo.testConnection(provider, apiUrl, candidateApiKey, maxResults).fold(
+                onSuccess = { res ->
+                    asyncState.value = false to null
+                    phase7InspectState.value = phase7InspectState.value.copy(
+                        first = "Connected to ${res.provider}: ${res.results.size} result(s) in ${res.latencyMs}ms"
+                    )
+                },
+                onFailure = { err ->
+                    asyncState.value = false to null
+                    phase7InspectState.value = phase7InspectState.value.copy(
+                        first = err.message ?: "Web search test failed."
+                    )
+                }
+            )
         }
     }
 
@@ -240,18 +318,26 @@ class SettingsViewModel(
     fun defaultTerminalWorkspacePath(): String =
         repository.terminalEngine.defaultWorkspaceDir().absolutePath
 
-    fun saveCustomCommand(id: String?, name: String, description: String, instructions: String, enabled: Boolean) {
+    fun saveCustomCommand(id: String?, name: String, desc: String, instructions: String, enabled: Boolean) {
         viewModelScope.launch {
-            val cleanName = name.trim().let { if (it.startsWith("/")) it else "/$it" }
+            val cleanName = CommandTemplateParser.normalizeCommandName(name)
+            if (cleanName.isBlank()) {
+                asyncState.value = asyncState.value.copy(second = "Command name must contain letters or digits.")
+                return@launch
+            }
+            val placeholders = CommandTemplateParser.extractPlaceholders(instructions)
             repository.upsertCustomCommand(
                 CustomCommandEntity(
                     id = id ?: "cmd_${UUID.randomUUID().toString().take(8)}",
                     name = cleanName,
-                    description = description.trim(),
+                    description = desc.trim(),
                     promptInstructions = instructions.trim(),
-                    isEnabled = enabled
+                    isEnabled = enabled,
+                    placeholderHint = if (placeholders.isEmpty()) "{{input}}" else placeholders.joinToString(", ") { "{{$it}}" },
+                    updatedAt = System.currentTimeMillis()
                 )
             )
+            asyncState.value = asyncState.value.copy(second = "Saved command $cleanName")
         }
     }
 
@@ -259,16 +345,39 @@ class SettingsViewModel(
         viewModelScope.launch { repository.deleteCustomCommand(id) }
     }
 
-    fun saveSkill(id: String?, name: String, description: String, instructions: String, enabled: Boolean) {
+    fun saveSkill(
+        id: String?,
+        name: String,
+        description: String,
+        instructions: String,
+        enabled: Boolean,
+        priority: Int = 50,
+        triggersText: String = "",
+        tokenBudgetChars: Int = 2400
+    ) {
         viewModelScope.launch {
-            repository.upsertSkill(
-                SkillEntity(
-                    id = id ?: "skill_${UUID.randomUUID().toString().take(8)}",
-                    name = name.trim(),
-                    description = description.trim(),
-                    instructions = instructions.trim(),
-                    isEnabled = enabled
-                )
+            val triggers = triggersText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            val entity = repository.skillRepository.saveSkill(
+                id = id,
+                name = name,
+                description = description,
+                instructions = instructions,
+                isEnabled = enabled,
+                priority = priority,
+                triggers = triggers,
+                tokenBudgetChars = tokenBudgetChars
+            )
+            asyncState.value = asyncState.value.copy(
+                second = if (entity.isValid) "Saved skill '${entity.name}'" else entity.validationError
+            )
+        }
+    }
+
+    fun importSkillMarkdown(rawMarkdown: String) {
+        viewModelScope.launch {
+            repository.skillRepository.importMarkdownSkill(rawMarkdown).fold(
+                onSuccess = { asyncState.value = asyncState.value.copy(second = "Imported skill '${it.name}'") },
+                onFailure = { asyncState.value = asyncState.value.copy(second = it.message ?: "Failed to import skill") }
             )
         }
     }
@@ -277,23 +386,93 @@ class SettingsViewModel(
         viewModelScope.launch { repository.deleteSkill(id) }
     }
 
-    fun saveMcpServer(id: String?, name: String, endpoint: String, authHeader: String, enabled: Boolean) {
+    fun saveMcpServer(
+        id: String?,
+        name: String,
+        endpoint: String,
+        transport: McpTransportType,
+        authHeader: String,
+        clearAuthHeader: Boolean,
+        enabled: Boolean,
+        allowLocalNetwork: Boolean
+    ) {
         viewModelScope.launch {
-            repository.upsertMcpServer(
-                McpServerEntity(
-                    id = id ?: "mcp_${UUID.randomUUID().toString().take(8)}",
-                    name = name.trim(),
-                    endpoint = endpoint.trim(),
-                    transport = "HTTP_SSE",
-                    authHeader = authHeader.trim(),
-                    isEnabled = enabled
-                )
+            repository.mcpServerManager.saveServer(
+                id = id,
+                name = name,
+                endpoint = endpoint,
+                transport = transport,
+                newAuthHeader = authHeader.takeIf { it.isNotBlank() },
+                clearAuthHeader = clearAuthHeader,
+                isEnabled = enabled,
+                allowLocalNetwork = allowLocalNetwork
+            ).fold(
+                onSuccess = { asyncState.value = asyncState.value.copy(second = "Saved MCP server '${it.name}'") },
+                onFailure = { asyncState.value = asyncState.value.copy(second = it.message ?: "Failed to save MCP server") }
             )
         }
     }
 
+    fun connectMcpServer(serverId: String) {
+        viewModelScope.launch {
+            repository.mcpServerManager.connectAndDiscover(serverId).fold(
+                onSuccess = { snap ->
+                    asyncState.value = asyncState.value.copy(
+                        second = "Connected (${snap.tools.size} tool(s), ${snap.resources.size} resource(s))"
+                    )
+                },
+                onFailure = { err ->
+                    asyncState.value = asyncState.value.copy(second = err.message ?: "MCP connection failed")
+                }
+            )
+        }
+    }
+
+    fun disconnectMcpServer(serverId: String) {
+        viewModelScope.launch {
+            repository.mcpServerManager.disconnect(serverId)
+            asyncState.value = asyncState.value.copy(second = "Disconnected MCP server")
+        }
+    }
+
+    fun setMcpToolPermission(serverId: String, toolName: String, override: McpToolPermissionOverride) {
+        viewModelScope.launch {
+            repository.mcpServerManager.setToolPermissionOverride(serverId, toolName, override)
+        }
+    }
+
+    fun readMcpResource(serverId: String, uri: String) {
+        viewModelScope.launch {
+            repository.mcpServerManager.readResource(serverId, uri).fold(
+                onSuccess = { res -> phase7InspectState.value = phase7InspectState.value.copy(second = res.textContent) },
+                onFailure = { err -> phase7InspectState.value = phase7InspectState.value.copy(second = "Error: ${err.message}") }
+            )
+        }
+    }
+
+    fun previewMcpPrompt(serverId: String, promptName: String) {
+        viewModelScope.launch {
+            repository.mcpServerManager.getPrompt(serverId, promptName).fold(
+                onSuccess = { res -> phase7InspectState.value = phase7InspectState.value.copy(second = res.renderedText.ifBlank { res.description }) },
+                onFailure = { err -> phase7InspectState.value = phase7InspectState.value.copy(second = "Error: ${err.message}") }
+            )
+        }
+    }
+
+    fun clearMcpInspectOutput() {
+        phase7InspectState.value = phase7InspectState.value.copy(second = null)
+    }
+
     fun deleteMcpServer(id: String) {
         viewModelScope.launch { repository.deleteMcpServer(id) }
+    }
+
+    fun cancelBackgroundTask(bgTaskId: String) {
+        repository.backgroundCoordinator?.requestCancel(bgTaskId)
+    }
+
+    fun clearCompletedBackgroundTasks() {
+        viewModelScope.launch { repository.backgroundCoordinator?.clearCompleted() }
     }
 
     fun clearSessionHistory() {

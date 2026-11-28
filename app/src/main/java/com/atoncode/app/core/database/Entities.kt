@@ -211,11 +211,23 @@ data class McpServerEntity(
     @PrimaryKey val id: String,
     val name: String,
     val endpoint: String,
-    val transport: String = "HTTP_SSE",
+    val transport: String = "STREAMABLE_HTTP",
     val authHeader: String = "",
     val isEnabled: Boolean = true,
     val isConnected: Boolean = false,
-    val discoveredToolsCount: Int = 0
+    val discoveredToolsCount: Int = 0,
+    val authHeaderPreview: String = "",
+    val allowLocalNetwork: Boolean = false,
+    val protocolVersion: String = "",
+    val serverNameRemote: String = "",
+    val serverVersion: String = "",
+    val capabilitiesJson: String = "",
+    val discoveredToolsJson: String = "",
+    val discoveredResourcesJson: String = "",
+    val discoveredPromptsJson: String = "",
+    val toolPermissionsJson: String = "",
+    val lastError: String? = null,
+    val lastConnectedAt: Long? = null
 )
 
 @Entity(tableName = "custom_commands")
@@ -224,7 +236,9 @@ data class CustomCommandEntity(
     val name: String,
     val description: String,
     val promptInstructions: String,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val placeholderHint: String = "{{input}}",
+    val updatedAt: Long = 0L
 )
 
 @Entity(tableName = "skills")
@@ -233,7 +247,44 @@ data class SkillEntity(
     val name: String,
     val description: String,
     val instructions: String,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val sourceFormat: String = "PLAIN",
+    val rawMarkdown: String = "",
+    val priority: Int = 50,
+    val triggersJson: String = "",
+    val tokenBudgetChars: Int = 2400,
+    val isValid: Boolean = true,
+    val validationError: String? = null,
+    val updatedAt: Long = 0L
+)
+
+object BackgroundTaskStatus {
+    const val QUEUED = "QUEUED"
+    const val RUNNING = "RUNNING"
+    const val COMPLETED = "COMPLETED"
+    const val FAILED = "FAILED"
+    const val CANCELLED = "CANCELLED"
+    const val INTERRUPTED = "INTERRUPTED"
+}
+
+@Entity(tableName = "background_tasks")
+data class BackgroundTaskEntity(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val projectId: String? = null,
+    val taskId: String? = null,
+    val title: String,
+    val executionKind: String = "FOREGROUND_SERVICE",
+    val status: String = BackgroundTaskStatus.QUEUED,
+    val progressText: String = "",
+    val iteration: Int = 0,
+    val maxIterations: Int = 15,
+    val errorMessage: String? = null,
+    val workRequestId: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val startedAt: Long? = null,
+    val completedAt: Long? = null,
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 object TerminalExecutionStatus {
@@ -263,4 +314,86 @@ data class TerminalHistoryEntity(
     val approvalRequired: Boolean = false,
     val approvalDecision: String? = null,
     val outputSummary: String = ""
+)
+
+@Entity(tableName = "github_accounts")
+data class GitHubAccountEntity(
+    @PrimaryKey val id: String,
+    val login: String,
+    val displayName: String = "",
+    val email: String = "",
+    val avatarUrl: String = "",
+    val profileUrl: String = "",
+    val authMethod: String = "PAT", // OAUTH_PKCE, OAUTH_DEVICE, PAT, GITHUB_APP
+    val scopesCsv: String = "",
+    val clientId: String = "",
+    val maskedTokenPreview: String = "",
+    val tokenExpiresAt: Long? = null,
+    val isConnected: Boolean = true,
+    val statusMessage: String = "Connected",
+    val lastVerifiedAt: Long = System.currentTimeMillis(),
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "github_repositories")
+data class GitHubRepositoryEntity(
+    @PrimaryKey val id: String, // "owner/name"
+    val numericId: Long = 0L,
+    val owner: String,
+    val name: String,
+    val fullName: String,
+    val description: String = "",
+    val homepageUrl: String = "",
+    val defaultBranch: String = "main",
+    val isPrivate: Boolean = false,
+    val isFork: Boolean = false,
+    val isArchived: Boolean = false,
+    val language: String = "",
+    val topicsCsv: String = "",
+    val stargazersCount: Int = 0,
+    val openIssuesCount: Int = 0,
+    val canAdmin: Boolean = false,
+    val canPush: Boolean = false,
+    val canPull: Boolean = true,
+    val ownerType: String = "User", // User or Organization
+    val htmlUrl: String = "",
+    val updatedAtIso: String = "",
+    val syncedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "github_branches")
+data class GitHubBranchEntity(
+    @PrimaryKey val id: String, // "owner/repo:branchName"
+    val repoFullName: String,
+    val name: String,
+    val commitSha: String,
+    val isProtected: Boolean = false,
+    val isDefault: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "github_operation_history")
+data class GitHubOperationHistoryEntity(
+    @PrimaryKey val id: String,
+    val accountLogin: String = "",
+    val repoFullName: String = "",
+    val branch: String = "",
+    val category: String,
+    val operationName: String,
+    val targetResource: String = "",
+    val summary: String = "",
+    val riskLevel: String = "LOW",
+    val approvalStatus: String = "AUTO_ALLOWED", // AUTO_ALLOWED, APPROVED, REJECTED
+    val executionStatus: String = "SUCCESS", // SUCCESS, FAILED, DENIED, CANCELLED
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "github_permissions")
+data class GitHubPermissionEntity(
+    @PrimaryKey val id: String, // "${scope}_${category}"
+    val category: String,
+    val scope: String = "GLOBAL", // "GLOBAL" or "owner/repo"
+    val decision: String = "ALLOW_ONCE", // ALLOW_ONCE, ALWAYS_ALLOW, DENY
+    val updatedAt: Long = System.currentTimeMillis()
 )

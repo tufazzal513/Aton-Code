@@ -297,6 +297,12 @@ interface McpServerDao {
     @Query("SELECT * FROM mcp_servers ORDER BY name ASC")
     fun observeAll(): Flow<List<McpServerEntity>>
 
+    @Query("SELECT * FROM mcp_servers ORDER BY name ASC")
+    suspend fun getAll(): List<McpServerEntity>
+
+    @Query("SELECT * FROM mcp_servers WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): McpServerEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(server: McpServerEntity)
 
@@ -308,6 +314,12 @@ interface McpServerDao {
 interface CustomCommandDao {
     @Query("SELECT * FROM custom_commands ORDER BY name ASC")
     fun observeAll(): Flow<List<CustomCommandEntity>>
+
+    @Query("SELECT * FROM custom_commands ORDER BY name ASC")
+    suspend fun getAll(): List<CustomCommandEntity>
+
+    @Query("SELECT * FROM custom_commands WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CustomCommandEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(command: CustomCommandEntity)
@@ -321,14 +333,47 @@ interface CustomCommandDao {
 
 @Dao
 interface SkillDao {
-    @Query("SELECT * FROM skills ORDER BY name ASC")
+    @Query("SELECT * FROM skills ORDER BY priority DESC, name ASC")
     fun observeAll(): Flow<List<SkillEntity>>
+
+    @Query("SELECT * FROM skills ORDER BY priority DESC, name ASC")
+    suspend fun getAll(): List<SkillEntity>
+
+    @Query("SELECT * FROM skills WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SkillEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(skill: SkillEntity)
 
     @Query("DELETE FROM skills WHERE id = :id")
     suspend fun deleteById(id: String)
+}
+
+@Dao
+interface BackgroundTaskDao {
+    @Query("SELECT * FROM background_tasks ORDER BY createdAt DESC LIMIT 50")
+    fun observeAll(): Flow<List<BackgroundTaskEntity>>
+
+    @Query("SELECT * FROM background_tasks WHERE status IN ('QUEUED', 'RUNNING') ORDER BY createdAt DESC")
+    fun observeActive(): Flow<List<BackgroundTaskEntity>>
+
+    @Query("SELECT * FROM background_tasks WHERE status IN ('QUEUED', 'RUNNING') ORDER BY createdAt DESC")
+    suspend fun getActive(): List<BackgroundTaskEntity>
+
+    @Query("SELECT * FROM background_tasks WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): BackgroundTaskEntity?
+
+    @Query("SELECT * FROM background_tasks WHERE taskId = :taskId LIMIT 1")
+    suspend fun getByTaskId(taskId: String): BackgroundTaskEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(task: BackgroundTaskEntity)
+
+    @Query("DELETE FROM background_tasks WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM background_tasks WHERE status NOT IN ('QUEUED', 'RUNNING')")
+    suspend fun clearCompleted()
 }
 
 @Dao
@@ -349,5 +394,116 @@ interface TerminalHistoryDao {
     suspend fun deleteForSession(terminalSessionId: String)
 
     @Query("DELETE FROM terminal_history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GitHubAccountDao {
+    @Query("SELECT * FROM github_accounts ORDER BY lastVerifiedAt DESC")
+    fun observeAll(): Flow<List<GitHubAccountEntity>>
+
+    @Query("SELECT * FROM github_accounts ORDER BY lastVerifiedAt DESC")
+    suspend fun getAll(): List<GitHubAccountEntity>
+
+    @Query("SELECT * FROM github_accounts WHERE isConnected = 1 ORDER BY lastVerifiedAt DESC LIMIT 1")
+    fun observeActive(): Flow<GitHubAccountEntity?>
+
+    @Query("SELECT * FROM github_accounts WHERE isConnected = 1 ORDER BY lastVerifiedAt DESC LIMIT 1")
+    suspend fun getActive(): GitHubAccountEntity?
+
+    @Query("SELECT * FROM github_accounts WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): GitHubAccountEntity?
+
+    @Query("SELECT * FROM github_accounts WHERE login = :login LIMIT 1")
+    suspend fun getByLogin(login: String): GitHubAccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(account: GitHubAccountEntity)
+
+    @Query("UPDATE github_accounts SET isConnected = 0 WHERE id != :activeId")
+    suspend fun deactivateOthers(activeId: String)
+
+    @Query("UPDATE github_accounts SET isConnected = 1, lastVerifiedAt = :verifiedAt WHERE id = :id")
+    suspend fun activateAccount(id: String, verifiedAt: Long)
+
+    @Query("DELETE FROM github_accounts WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM github_accounts")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GitHubRepositoryDao {
+    @Query("SELECT * FROM github_repositories ORDER BY syncedAt DESC, fullName ASC")
+    fun observeAll(): Flow<List<GitHubRepositoryEntity>>
+
+    @Query("SELECT * FROM github_repositories ORDER BY syncedAt DESC, fullName ASC")
+    suspend fun getAll(): List<GitHubRepositoryEntity>
+
+    @Query("SELECT * FROM github_repositories WHERE fullName = :fullName LIMIT 1")
+    suspend fun getByFullName(fullName: String): GitHubRepositoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(repo: GitHubRepositoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(repos: List<GitHubRepositoryEntity>)
+
+    @Query("DELETE FROM github_repositories WHERE fullName = :fullName")
+    suspend fun deleteByFullName(fullName: String)
+
+    @Query("DELETE FROM github_repositories")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GitHubBranchDao {
+    @Query("SELECT * FROM github_branches WHERE repoFullName = :repoFullName ORDER BY isDefault DESC, name ASC")
+    fun observeForRepo(repoFullName: String): Flow<List<GitHubBranchEntity>>
+
+    @Query("SELECT * FROM github_branches WHERE repoFullName = :repoFullName ORDER BY isDefault DESC, name ASC")
+    suspend fun getForRepo(repoFullName: String): List<GitHubBranchEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(branches: List<GitHubBranchEntity>)
+
+    @Query("DELETE FROM github_branches WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM github_branches WHERE repoFullName = :repoFullName")
+    suspend fun deleteForRepo(repoFullName: String)
+}
+
+@Dao
+interface GitHubOperationHistoryDao {
+    @Query("SELECT * FROM github_operation_history ORDER BY createdAt DESC LIMIT 200")
+    fun observeAll(): Flow<List<GitHubOperationHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: GitHubOperationHistoryEntity)
+
+    @Query("DELETE FROM github_operation_history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GitHubPermissionDao {
+    @Query("SELECT * FROM github_permissions ORDER BY scope ASC, category ASC")
+    fun observeAll(): Flow<List<GitHubPermissionEntity>>
+
+    @Query("SELECT * FROM github_permissions ORDER BY scope ASC, category ASC")
+    suspend fun getAll(): List<GitHubPermissionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: GitHubPermissionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(rules: List<GitHubPermissionEntity>)
+
+    @Query("DELETE FROM github_permissions WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM github_permissions")
     suspend fun clearAll()
 }
