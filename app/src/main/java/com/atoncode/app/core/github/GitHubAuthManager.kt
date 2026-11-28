@@ -114,6 +114,14 @@ class GitHubAuthManager(
     }
 
     /**
+     * Executes an operation with the active token in a scoped block to minimize token lifetime in memory.
+     */
+    suspend fun <T> withActiveToken(block: suspend (account: GitHubAccountEntity, token: String) -> T): T {
+        val (account, token) = requireActiveCredentials()
+        return block(account, token)
+    }
+
+    /**
      * Builds an OAuth 2.0 Authorization URL using PKCE S256 + high-entropy CSRF state.
      * Requires the user's configured OAuth/GitHub App Client ID (zero hardcoded client secret).
      */
@@ -265,25 +273,34 @@ class GitHubAuthManager(
 
     /**
      * Polls GitHub Device Flow token endpoint until authorization succeeds, fails, or expires.
+     * Complies with RFC 8628 with strict 5-second interval increments on slow_down.
      */
     suspend fun pollDeviceAccessToken(
         clientId: String,
         deviceCode: String,
         initialIntervalSeconds: Int = 5,
+        expiresInSeconds: Int = 900,
         maxAttempts: Int = 60,
         delayProvider: suspend (Long) -> Unit = { ms -> delay(ms) }
     ): Result<GitHubAuthResult> = runCatching {
         val cleanClientId = clientId.trim()
-        require(cleanClientId.isNotEmpty() && deviceCode.isNotBlank()) { "Client ID and device code are required." }
+        val cleanDeviceCode = deviceCode.trim()
+        require(cleanClientId.isNotEmpty() && cleanDeviceCode.isNotEmpty()) { "Client ID and device code are required." }
         var intervalSec = initialIntervalSeconds.coerceAtLeast(1)
+        val startTimeMs = System.currentTimeMillis()
+        val maxDurationMs = expiresInSeconds * 1000L
+
         repeat(maxAttempts) { attempt ->
+            if (System.currentTimeMillis() - startTimeMs > maxDurationMs) {
+                error("Device code expired before authorization completed.")
+            }
             if (attempt > 0) {
                 delayProvider(intervalSec * 1000L)
             }
             val body = JsonObject(
                 mapOf(
                     "client_id" to JsonPrimitive(cleanClientId),
-                    "device_code" to JsonPrimitive(deviceCode),
+                    "device_code" to JsonPrimitive(cleanDeviceCode),
                     "grant_type" to JsonPrimitive("urn:ietf:params:oauth:grant-type:device_code")
                 )
             )
@@ -310,10 +327,20 @@ class GitHubAuthManager(
             val err = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
             when (err) {
                 "authorization_pending" -> Unit
-                "slow_down" -> intervalSec += (obj["interval"]?.jsonPrimitive?.intOrNull ?: 5)
+                "slow_down" -> {
+                    val serverInterval = obj["interval"]?.jsonPrimitive?.intOrNull
+                    intervalSec = if (serverInterval != null && serverInterval > intervalSec) {
+                        serverInterval
+                    } else {
+                        intervalSec + 5
+                    }
+                }
                 "expired_token" -> error("Device code expired before authorization completed.")
                 "access_denied" -> error("User canceled or denied GitHub device authorization.")
-                else -> error(obj["error_description"]?.jsonPrimitive?.contentOrNull ?: "Device flow error: $err")
+                else -> {
+                    val desc = obj["error_description"]?.jsonPrimitive?.contentOrNull ?: "Device flow error: $err"
+                    error(GitHubSecretRedactor.redact(desc))
+                }
             }
         }
         error("Timed out waiting for GitHub device authorization.")

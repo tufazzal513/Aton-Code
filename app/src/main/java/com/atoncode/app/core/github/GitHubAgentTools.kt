@@ -183,6 +183,34 @@ object GitHubAgentTools {
             val history = gh.fileManager.getFileCommitHistory(args.str("owner"), args.str("repo"), args.str("path"), args.str("branch").ifBlank { null }).getOrThrow()
             val text = history.joinToString("\n") { "${it.shortSha} | ${it.authorName} | ${it.authoredAtIso} | ${it.message.lineSequence().firstOrNull().orEmpty()}" }
             ok(name, "${history.size} commits for ${args.str("path")}", wrapUntrusted("file_history", text))
+        },
+
+        ghTool(
+            name = "github_list_collaborators",
+            description = "List collaborators and their permission levels on a GitHub repository.",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo")), listOf("owner", "repo")),
+            validate = { args -> requireRepo(args) },
+            target = { args -> listOf(repoRef(args)) },
+            summarize = { args -> "List collaborators on ${repoRef(args)}" }
+        ) { args, _ ->
+            val collabs = gh.repositoryManager.listCollaborators(args.str("owner"), args.str("repo")).getOrThrow()
+            val text = collabs.joinToString("\n") { "- @${it.login} (${it.roleName}) admin=${it.canAdmin} push=${it.canPush} pull=${it.canPull}" }.ifBlank { "No collaborators." }
+            ok(name, "Listed ${collabs.size} collaborators", wrapUntrusted("collaborators", text))
+        },
+
+        ghTool(
+            name = "github_get_branch_protection",
+            description = "Inspect branch protection rules, required reviews, and status checks.",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "branch" to strProp("Branch name")), listOf("owner", "repo", "branch")),
+            validate = { args -> requireRepo(args).mapCatching { require(args.str("branch").isNotBlank()) { "branch required" } } },
+            target = { args -> listOf("${repoRef(args)}:${args.str("branch")}") },
+            summarize = { args -> "Inspect branch protection for ${args.str("branch")} on ${repoRef(args)}" }
+        ) { args, _ ->
+            val bp = gh.repositoryManager.getBranchProtection(args.str("owner"), args.str("repo"), args.str("branch")).getOrThrow()
+            val text = "Branch: ${bp.branchName}\nProtected: ${bp.isProtected}\nRequired Reviews: ${bp.requiredApprovingReviewCount} (enforce admins=${bp.enforceAdmins})\nDismiss Stale: ${bp.dismissStaleReviews} | Require Code Owner: ${bp.requireCodeOwnerReviews}\nStatus Checks: ${bp.requiredStatusChecks.joinToString(", ").ifBlank { "none" }}"
+            ok(name, "Branch protection for ${bp.branchName}", text)
         }
     )
 
@@ -216,6 +244,36 @@ object GitHubAgentTools {
             val files = gh.pullRequestManager.listPullRequestFiles(args.str("owner"), args.str("repo"), n).getOrElse { emptyList() }
             val text = "PR #${pr.number}: ${pr.title}\nState: ${pr.state} | Merged=${pr.isMerged} | Mergeable=${pr.mergeable} (${pr.mergeableState})\n${pr.headBranch} -> ${pr.baseBranch} | +${pr.additions}/-${pr.deletions} across ${pr.changedFilesCount} files\nBody:\n${pr.body}\nFiles:\n${files.joinToString("\n") { "- ${it.filename} (${it.status})" }}"
             ok(name, "PR #${pr.number} inspected", wrapUntrusted("pr_details", text))
+        })
+
+        add(ghTool(
+            name = "github_get_pr_files",
+            description = "List modified files, patch diffs, and change statistics for a Pull Request.",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "number" to intProp("PR number")), listOf("owner", "repo", "number")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.intVal("number") ?: 0) > 0) { "Valid PR number required" } } },
+            target = { args -> listOf("${repoRef(args)}#${args.intVal("number")}:files") },
+            summarize = { args -> "List files for PR #${args.intVal("number")} in ${repoRef(args)}" }
+        ) { args, _ ->
+            val n = args.intVal("number")!!
+            val files = gh.pullRequestManager.listPullRequestFiles(args.str("owner"), args.str("repo"), n).getOrThrow()
+            val text = files.joinToString("\n") { "- ${it.filename} (${it.status}, +${it.additions}/-${it.deletions})\n${it.patch.take(400)}" }.ifBlank { "No changed files." }
+            ok(name, "Listed ${files.size} files for PR #$n", wrapUntrusted("pr_files", text))
+        })
+
+        add(ghTool(
+            name = "github_get_pr_commits",
+            description = "List individual commits included in a Pull Request.",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "number" to intProp("PR number")), listOf("owner", "repo", "number")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.intVal("number") ?: 0) > 0) { "Valid PR number required" } } },
+            target = { args -> listOf("${repoRef(args)}#${args.intVal("number")}:commits") },
+            summarize = { args -> "List commits for PR #${args.intVal("number")} in ${repoRef(args)}" }
+        ) { args, _ ->
+            val n = args.intVal("number")!!
+            val commits = gh.pullRequestManager.listPullRequestCommits(args.str("owner"), args.str("repo"), n).getOrThrow()
+            val text = commits.joinToString("\n") { "${it.shortSha} | ${it.authorName} | ${it.authoredAtIso} | ${it.message.lineSequence().firstOrNull().orEmpty()}" }.ifBlank { "No commits." }
+            ok(name, "Listed ${commits.size} commits for PR #$n", wrapUntrusted("pr_commits", text))
         })
 
         add(ghTool(
@@ -328,6 +386,20 @@ object GitHubAgentTools {
             ok(name, "Listed ${tags.size} tags", text)
         })
 
+        add(ghTool(
+            name = "github_get_release",
+            description = "Inspect details, release notes, and binary assets for a release by ID.",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "releaseId" to intProp("Release ID")), listOf("owner", "repo", "releaseId")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.intVal("releaseId") ?: 0) > 0) { "Valid releaseId required" } } },
+            target = { args -> listOf("${repoRef(args)}:release:${args.intVal("releaseId")}") },
+            summarize = { args -> "Inspect release #${args.intVal("releaseId")} in ${repoRef(args)}" }
+        ) { args, _ ->
+            val r = gh.releaseManager.getRelease(args.str("owner"), args.str("repo"), args.intVal("releaseId")!!.toLong()).getOrThrow()
+            val text = "Release: ${r.name} (${r.tagName})\nDraft: ${r.isDraft} | PreRelease: ${r.isPreRelease}\nPublished: ${r.publishedAtIso}\nNotes:\n${r.body}\nAssets:\n${r.assets.joinToString("\n") { "- ${it.name} (${it.sizeBytes} bytes, downloads=${it.downloadCount})" }}"
+            ok(name, "Release ${r.tagName}", wrapUntrusted("release_details", text))
+        })
+
         if (includeGists) {
             add(ghTool(
                 name = "github_list_gists",
@@ -340,6 +412,20 @@ object GitHubAgentTools {
                 val gists = gh.gistManager.listGists(args.intVal("page") ?: 1).getOrThrow().items
                 val text = gists.joinToString("\n") { "${it.id} [${if (it.isPublic) "public" else "secret"}] ${it.description} (${it.files.joinToString(",") { f -> f.filename }})" }.ifBlank { "No gists." }
                 ok(name, "Listed ${gists.size} gists", wrapUntrusted("gists", text))
+            })
+
+            add(ghTool(
+                name = "github_get_gist",
+                description = "Read files and content of a specific GitHub Gist by ID.",
+                category = GitHubOperationCategory.GITHUB_READ,
+                schema = schema(mapOf("gistId" to strProp("Gist ID")), listOf("gistId")),
+                validate = { args -> requireNonBlank(args, "gistId") },
+                target = { args -> listOf("gist:${args.str("gistId")}") },
+                summarize = { args -> "Get Gist ${args.str("gistId")}" }
+            ) { args, _ ->
+                val g = gh.gistManager.getGist(args.str("gistId")).getOrThrow()
+                val filesText = g.files.joinToString("\n\n") { "--- ${it.filename} (${it.sizeBytes} bytes) ---\n${it.content}" }
+                ok(name, "Gist ${g.id} (${g.files.size} files)", wrapUntrusted("gist_content", filesText))
             })
         }
     }
@@ -645,6 +731,58 @@ object GitHubAgentTools {
         ) { args, _ ->
             val r = gh.releaseManager.createRelease(args.str("owner"), args.str("repo"), args.str("tagName"), args.str("name"), args.str("body"), args.str("targetCommitish"), args.boolVal("draft") == true, args.boolVal("prerelease") == true).getOrThrow()
             ok(name, "Created release ${r.tagName}", "Release ${r.tagName}: ${r.htmlUrl}")
+        },
+
+        ghTool(
+            name = "github_request_pr_reviewers",
+            description = "Request code review from specific GitHub usernames for a Pull Request.",
+            category = GitHubOperationCategory.GITHUB_PULL_REQUEST,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "number" to intProp("PR number"), "reviewers" to strArrayProp("GitHub usernames")), listOf("owner", "repo", "number", "reviewers")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.intVal("number") ?: 0) > 0 && args.strList("reviewers").isNotEmpty()) { "Valid number and non-empty reviewers required" } } },
+            target = { args -> listOf("${repoRef(args)}#${args.intVal("number")}") },
+            summarize = { args -> "Request reviewers ${args.strList("reviewers")} for PR #${args.intVal("number")}" }
+        ) { args, _ ->
+            val pr = gh.pullRequestManager.requestReviewers(args.str("owner"), args.str("repo"), args.intVal("number")!!, args.strList("reviewers")).getOrThrow()
+            ok(name, "Requested reviewers for PR #${pr.number}", "Requested: ${args.strList("reviewers").joinToString(", ")}")
+        },
+
+        ghTool(
+            name = "github_delete_release",
+            description = "Delete a published release from a GitHub repository (requires explicit user approval).",
+            category = GitHubOperationCategory.GITHUB_RELEASE,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "releaseId" to intProp("Release ID")), listOf("owner", "repo", "releaseId")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.intVal("releaseId") ?: 0) > 0) { "Valid releaseId required" } } },
+            target = { args -> listOf("${repoRef(args)}:release:${args.intVal("releaseId")}") },
+            summarize = { args -> "DELETE release #${args.intVal("releaseId")} in ${repoRef(args)}" }
+        ) { args, _ ->
+            gh.releaseManager.deleteRelease(args.str("owner"), args.str("repo"), args.intVal("releaseId")!!.toLong()).getOrThrow()
+            ok(name, "Deleted release #${args.intVal("releaseId")}", "Release deleted")
+        },
+
+        ghTool(
+            name = "github_create_tag",
+            description = "Create a Git tag on a repository pointing to a commit SHA.",
+            category = GitHubOperationCategory.GITHUB_RELEASE,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "tagName" to strProp("Tag name"), "targetSha" to strProp("Commit SHA")), listOf("owner", "repo", "tagName", "targetSha")),
+            validate = { args -> requireRepo(args).mapCatching { require(args.str("tagName").isNotBlank() && args.str("targetSha").isNotBlank()) { "tagName and targetSha required" } } },
+            target = { args -> listOf("${repoRef(args)}:${args.str("tagName")}") },
+            summarize = { args -> "Create tag '${args.str("tagName")}' at ${args.str("targetSha").take(7)}" }
+        ) { args, _ ->
+            val tag = gh.releaseManager.createTag(args.str("owner"), args.str("repo"), args.str("tagName"), args.str("targetSha")).getOrThrow()
+            ok(name, "Created tag ${tag.name}", "Tag ${tag.name} -> ${tag.commitSha}")
+        },
+
+        ghTool(
+            name = "github_delete_tag",
+            description = "Delete a Git tag from a GitHub repository (requires explicit user approval).",
+            category = GitHubOperationCategory.GITHUB_RELEASE,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "tagName" to strProp("Tag name to delete")), listOf("owner", "repo", "tagName")),
+            validate = { args -> requireRepo(args).mapCatching { require(args.str("tagName").isNotBlank()) { "tagName required" } } },
+            target = { args -> listOf("${repoRef(args)}:${args.str("tagName")}") },
+            summarize = { args -> "DELETE tag '${args.str("tagName")}' in ${repoRef(args)}" }
+        ) { args, _ ->
+            gh.releaseManager.deleteTag(args.str("owner"), args.str("repo"), args.str("tagName")).getOrThrow()
+            ok(name, "Deleted tag ${args.str("tagName")}", "Deleted refs/tags/${args.str("tagName")}")
         }
     )
 
@@ -689,6 +827,19 @@ object GitHubAgentTools {
         ) { args, _ ->
             val gist = gh.gistManager.createGist(args.str("description"), args.boolVal("isPublic") == true, mapOf(args.str("filename") to (args["content"]?.jsonPrimitive?.contentOrNull.orEmpty()))).getOrThrow()
             ok(name, "Created Gist ${gist.id}", "Gist ${gist.id}: ${gist.htmlUrl}")
+        },
+
+        ghTool(
+            name = "github_delete_gist",
+            description = "Delete a GitHub Gist permanently (requires explicit user approval).",
+            category = GitHubOperationCategory.GITHUB_FILE_WRITE,
+            schema = schema(mapOf("gistId" to strProp("Gist ID to delete")), listOf("gistId")),
+            validate = { args -> requireNonBlank(args, "gistId") },
+            target = { args -> listOf("gist:${args.str("gistId")}") },
+            summarize = { args -> "DELETE Gist '${args.str("gistId")}'" }
+        ) { args, _ ->
+            gh.gistManager.deleteGist(args.str("gistId")).getOrThrow()
+            ok(name, "Deleted Gist ${args.str("gistId")}", "Deleted gist")
         }
     )
 
@@ -710,6 +861,19 @@ object GitHubAgentTools {
                 isPrivate = args.boolVal("isPrivate")
             ).getOrThrow()
             ok(name, "Updated settings on ${updated.fullName}", "Private=${updated.isPrivate}, Default=${updated.defaultBranch}")
+        },
+
+        ghTool(
+            name = "github_set_repo_topics",
+            description = "Replace topic tags for a GitHub repository.",
+            category = GitHubOperationCategory.GITHUB_SETTINGS,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "topics" to strArrayProp("Topic tags")), listOf("owner", "repo", "topics")),
+            validate = { args -> requireRepo(args).mapCatching { require(args.strList("topics").isNotEmpty()) { "topics array required" } } },
+            target = { args -> listOf(repoRef(args)) },
+            summarize = { args -> "Update topics on ${repoRef(args)} to ${args.strList("topics")}" }
+        ) { args, _ ->
+            val topics = gh.repositoryManager.replaceRepositoryTopics(args.str("owner"), args.str("repo"), args.strList("topics")).getOrThrow()
+            ok(name, "Updated topics on ${repoRef(args)}", "Topics: ${topics.joinToString(", ")}")
         }
     )
 

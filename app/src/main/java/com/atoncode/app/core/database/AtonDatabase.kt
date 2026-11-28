@@ -372,6 +372,13 @@ abstract class AtonDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_github_repositories_fullName ON github_repositories(fullName)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_github_repositories_owner ON github_repositories(owner)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_github_branches_repoFullName ON github_branches(repoFullName)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_github_operation_history_createdAt ON github_operation_history(createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_github_operation_history_repoFullName ON github_operation_history(repoFullName)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_github_permissions_scope ON github_permissions(scope)")
             }
         }
 

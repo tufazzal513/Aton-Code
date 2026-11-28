@@ -407,11 +407,15 @@ class GitHubApiClient(
 object GitHubSecretRedactor {
     private val authPattern = Regex("""(?:Authorization:\s*(?:Bearer|token)\s+|Bearer\s+)[A-Za-z0-9._\-=+/]{10,}""", RegexOption.IGNORE_CASE)
     private val tokenPattern = Regex("""(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{16,})""")
+    private val userCodePattern = Regex("""\b[A-Z0-9]{4}-[A-Z0-9]{4}\b""")
+    private val deviceCodePattern = Regex("""\b(?:ghd_[A-Za-z0-9_]{16,}|device_code=[A-Za-z0-9_-]{20,})\b""")
 
     fun redact(text: String): String {
         var out = text
         out = authPattern.replace(out, "[REDACTED_AUTH]")
         out = tokenPattern.replace(out, "[REDACTED_GITHUB_TOKEN]")
+        out = userCodePattern.replace(out, "[REDACTED_USER_CODE]")
+        out = deviceCodePattern.replace(out, "[REDACTED_DEVICE_CODE]")
         return out
     }
 }

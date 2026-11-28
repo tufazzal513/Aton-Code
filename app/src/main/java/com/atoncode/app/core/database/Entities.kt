@@ -1,6 +1,7 @@
 package com.atoncode.app.core.database
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "sessions")
@@ -335,7 +336,13 @@ data class GitHubAccountEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "github_repositories")
+@Entity(
+    tableName = "github_repositories",
+    indices = [
+        Index(value = ["fullName"], name = "index_github_repositories_fullName"),
+        Index(value = ["owner"], name = "index_github_repositories_owner")
+    ]
+)
 data class GitHubRepositoryEntity(
     @PrimaryKey val id: String, // "owner/name"
     val numericId: Long = 0L,
@@ -361,7 +368,12 @@ data class GitHubRepositoryEntity(
     val syncedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "github_branches")
+@Entity(
+    tableName = "github_branches",
+    indices = [
+        Index(value = ["repoFullName"], name = "index_github_branches_repoFullName")
+    ]
+)
 data class GitHubBranchEntity(
     @PrimaryKey val id: String, // "owner/repo:branchName"
     val repoFullName: String,
@@ -372,7 +384,13 @@ data class GitHubBranchEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "github_operation_history")
+@Entity(
+    tableName = "github_operation_history",
+    indices = [
+        Index(value = ["createdAt"], name = "index_github_operation_history_createdAt"),
+        Index(value = ["repoFullName"], name = "index_github_operation_history_repoFullName")
+    ]
+)
 data class GitHubOperationHistoryEntity(
     @PrimaryKey val id: String,
     val accountLogin: String = "",
@@ -389,7 +407,12 @@ data class GitHubOperationHistoryEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "github_permissions")
+@Entity(
+    tableName = "github_permissions",
+    indices = [
+        Index(value = ["scope"], name = "index_github_permissions_scope")
+    ]
+)
 data class GitHubPermissionEntity(
     @PrimaryKey val id: String, // "${scope}_${category}"
     val category: String,
