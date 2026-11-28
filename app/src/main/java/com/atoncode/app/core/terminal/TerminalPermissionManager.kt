@@ -167,7 +167,7 @@ object ShellCommandParser {
                 val tok = segmentBuf[idx]
                 if (tok in redirectionTokens) {
                     segRedir = true
-                    anyRedir = true
+                    anyRedirection = true
                     if (idx + 1 < segmentBuf.size) {
                         redirTargets.add(segmentBuf[idx + 1])
                         idx += 2
@@ -175,7 +175,7 @@ object ShellCommandParser {
                     }
                 } else if (tok.startsWith(">") || tok.startsWith("<")) {
                     segRedir = true
-                    anyRedir = true
+                    anyRedirection = true
                     redirTargets.add(tok.trimStart('>', '<'))
                 } else {
                     cmdTokens.add(tok)
