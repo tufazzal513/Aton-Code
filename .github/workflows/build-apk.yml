@@ -25,14 +25,11 @@ jobs:
           java-version: 17
           cache: gradle
 
-      # 3. অ্যান্ড্রয়েড SDK সেটআপ (Compile SDK 36 / Build-Tools 36.0.0)
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platforms;android-36
-            build-tools;36.0.0
-            cmdline-tools;latest
+      # 3. অ্যান্ড্রয়েড SDK প্ল্যাটফর্ম ও বিল্ড-টুলস ইনস্টল (রানারের পূর্ব-ইনস্টল করা SDK ব্যবহার করা হয়)
+      - name: Install Android SDK components
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
       # 4. গ্রেডল 9.3.1 ইনস্টল ও `gradlew` জেনারেট (শুধু wrapper.properties আছে, gradlew স্ক্রিপ্ট নেই)
       - name: Install Gradle and generate wrapper
@@ -43,7 +40,7 @@ jobs:
           echo "GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
           echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
           # local.properties তৈরি (SDK পথ নির্দেশিত করে)
-          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           # gradlew জেনারেট
           gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin
           chmod +x gradlew
