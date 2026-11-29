@@ -54,7 +54,17 @@ jobs:
           echo "=== GRADLE BUILD END (exit code: $BUILD_EXIT_CODE) ==="
           echo "build_exit_code=$BUILD_EXIT_CODE" >> "$GITHUB_OUTPUT"
 
-      # 6. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ও সফল হলে উভয় ক্ষেত্রেই)
+      # 6. ফেইল হলে গ্রেডল এরর টেইল অ্যানোটেশন হিসেবে সারাংশে দেবে (লগ আর্টিফ্যাক্ট ডাউনলোড করতে না গেলেও এরর দেখা যাবে)
+      - name: Surface gradle error tail as annotations
+        if: failure()
+        run: |
+          tail -n 40 build-logs/build.log 2>/dev/null | while IFS= read -r line || [ -n "$line" ]; do
+            safe="${line//%/%25}"
+            safe="${safe//$'\r'/}"
+            printf '%s\n' "::error title=Gradle assemble failure::${safe}"
+          done
+
+      # 7. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ও সফল হলে উভয় ক্ষেত্রেই)
       - name: Upload build log artifact
         if: always()
         uses: actions/upload-artifact@v4
