@@ -58,7 +58,7 @@ jobs:
       - name: Surface gradle error tail as annotations
         if: failure()
         run: |
-          tail -n 40 build-logs/build.log 2>/dev/null | while IFS= read -r line || [ -n "$line" ]; do
+          sed -n '/\* What went wrong/,$p' build-logs/build.log 2>/dev/null | head -n 60 | while IFS= read -r line || [ -n "$line" ]; do
             safe="${line//%/%25}"
             safe="${safe//$'\r'/}"
             printf '%s\n' "::error title=Gradle assemble failure::${safe}"
