@@ -38,8 +38,10 @@ jobs:
           GRADLE_VERSION=9.3.1
           curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /opt
-          echo "GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
-          echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+          export GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}
+          export PATH="$GRADLE_HOME/bin:$PATH"
+          echo "GRADLE_HOME=$GRADLE_HOME" >> "$GITHUB_ENV"
+          echo "$GRADLE_HOME/bin" >> "$GITHUB_PATH"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin
           chmod +x gradlew
