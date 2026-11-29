@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
         GitHubPermissionEntity::class
     ],
     version = 8,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AtonDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao

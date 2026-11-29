@@ -123,21 +123,27 @@ class GitHubAuthManager(
 
     /**
      * Builds an OAuth 2.0 Authorization URL using PKCE S256 + high-entropy CSRF state.
-     * Requires the user's configured OAuth/GitHub App Client ID (zero hardcoded client secret).
+     * Enforces verified HTTPS Android App Links redirect URIs (blocks custom schemes like atoncode://
+     * to prevent third-party intent interception). GitHub Device Flow is the recommended default.
      */
     fun startBrowserOAuthPkce(
         clientId: String,
         scopes: List<String> = DEFAULT_OAUTH_SCOPES,
-        redirectUri: String = DEFAULT_REDIRECT_URI
+        redirectUri: String = DEFAULT_REDIRECT_URI,
+        digitalAssetLinksVerified: Boolean = false
     ): GitHubPkceSession {
         val cleanClientId = clientId.trim()
+        val cleanRedirect = redirectUri.trim()
         require(cleanClientId.isNotEmpty()) { "OAuth Client ID is required for Browser OAuth." }
+        require(isValidAppLinkRedirectUri(cleanRedirect) && digitalAssetLinksVerified) {
+            "Insecure custom URI schemes are disabled and Digital Asset Links domain verification is required. Use Device Flow (recommended) or configure a verified HTTPS App Link domain."
+        }
         val state = generateRandomUrlSafeString(32)
         val codeVerifier = generateRandomUrlSafeString(64)
         val challenge = sha256Base64Url(codeVerifier)
         val cleanScopes = scopes.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val scopeQuery = GitHubApiClient.urlEncode(cleanScopes.joinToString(" "))
-        val redirectEncoded = GitHubApiClient.urlEncode(redirectUri)
+        val redirectEncoded = GitHubApiClient.urlEncode(cleanRedirect)
         val authorizeUrl = "${apiClient.oauthBaseUrl.trimEnd('/')}/login/oauth/authorize" +
             "?client_id=${GitHubApiClient.urlEncode(cleanClientId)}" +
             "&redirect_uri=$redirectEncoded" +
@@ -151,7 +157,7 @@ class GitHubAuthManager(
             codeVerifier = codeVerifier,
             codeChallenge = challenge,
             clientId = cleanClientId,
-            redirectUri = redirectUri,
+            redirectUri = cleanRedirect,
             scopes = cleanScopes,
             authorizeUrl = authorizeUrl
         )
@@ -160,7 +166,7 @@ class GitHubAuthManager(
     }
 
     /**
-     * Validates an incoming OAuth redirect callback (`atoncode://github/oauth/callback?code=...&state=...`),
+     * Validates an incoming OAuth redirect callback over HTTPS App Links,
      * verifies exact redirect target + CSRF `state`, and exchanges code + PKCE `code_verifier`.
      */
     suspend fun handleOAuthCallback(callbackUri: String): Result<GitHubAuthResult> = runCatching {
@@ -288,14 +294,22 @@ class GitHubAuthManager(
         require(cleanClientId.isNotEmpty() && cleanDeviceCode.isNotEmpty()) { "Client ID and device code are required." }
         var intervalSec = initialIntervalSeconds.coerceAtLeast(1)
         val startTimeMs = System.currentTimeMillis()
-        val maxDurationMs = expiresInSeconds * 1000L
+        val maxDurationMs = expiresInSeconds.coerceAtLeast(1) * 1000L
+        var simulatedElapsedMs = 0L
 
         repeat(maxAttempts) { attempt ->
-            if (System.currentTimeMillis() - startTimeMs > maxDurationMs) {
+            val elapsedMs = maxOf(System.currentTimeMillis() - startTimeMs, simulatedElapsedMs)
+            if (elapsedMs >= maxDurationMs) {
                 error("Device code expired before authorization completed.")
             }
             if (attempt > 0) {
-                delayProvider(intervalSec * 1000L)
+                val waitMs = intervalSec * 1000L
+                delayProvider(waitMs)
+                simulatedElapsedMs += waitMs
+                val afterWaitElapsed = maxOf(System.currentTimeMillis() - startTimeMs, simulatedElapsedMs)
+                if (afterWaitElapsed >= maxDurationMs) {
+                    error("Device code expired before authorization completed.")
+                }
             }
             val body = JsonObject(
                 mapOf(
@@ -453,12 +467,25 @@ class GitHubAuthManager(
         tokenStore.deleteToken(keyId)
         tokenStore.deleteToken(refreshKeyId(keyId))
         accountDao.deleteById(accountId)
+        _pendingPkceSession.value = null
         val remaining = accountDao.getAll()
         if (remaining.isNotEmpty() && remaining.none { it.isConnected }) {
             val nextId = remaining.first().id
             accountDao.deactivateOthers(nextId)
             accountDao.activateAccount(nextId, System.currentTimeMillis())
         }
+    }
+
+    suspend fun logoutAllAccounts() {
+        val allAccounts = accountDao.getAll()
+        allAccounts.forEach { acct ->
+            val keyId = tokenKeyFor(acct.id)
+            tokenStore.deleteToken(keyId)
+            tokenStore.deleteToken(refreshKeyId(keyId))
+        }
+        accountDao.clearAll()
+        _pendingPkceSession.value = null
+        _lastOAuthEventMessage.value = null
     }
 
     /**
@@ -552,8 +579,21 @@ class GitHubAuthManager(
     }
 
     companion object {
-        const val DEFAULT_REDIRECT_URI = "atoncode://github/oauth/callback"
+        const val DEFAULT_REDIRECT_URI = ""
         val DEFAULT_OAUTH_SCOPES = listOf("repo", "read:user", "workflow", "gist")
+
+        fun isValidAppLinkRedirectUri(uriString: String): Boolean {
+            if (uriString.isBlank()) return false
+            val parsed = runCatching { URI(uriString.trim()) }.getOrNull() ?: return false
+            val scheme = parsed.scheme.orEmpty().lowercase()
+            val host = parsed.host.orEmpty().lowercase()
+            val path = parsed.path.orEmpty()
+            return scheme == "https" &&
+                host.isNotBlank() &&
+                host != "localhost" &&
+                !host.startsWith("127.") &&
+                path.startsWith("/github/oauth/callback")
+        }
 
         fun sha256Base64Url(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256")

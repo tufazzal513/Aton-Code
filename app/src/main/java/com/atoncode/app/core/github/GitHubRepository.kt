@@ -1,7 +1,6 @@
 package com.atoncode.app.core.github
 
-import com.atoncode.app.core.database.AtonDatabase
-import com.atoncode.app.core.database.GitHubAccountEntity
+import com.atoncode.app.core.database.*
 import com.atoncode.app.core.security.SecureKeyStore
 import com.atoncode.app.data.preferences.UserPreferencesRepository
 import kotlinx.coroutines.flow.Flow
@@ -16,11 +15,31 @@ import kotlinx.coroutines.flow.first
  * Actions, releases/tags, gists, fine-grained permissions, and dynamic AI Agent tools.
  */
 class GitHubRepository(
-    private val db: AtonDatabase,
+    accountDao: GitHubAccountDao,
+    repoDao: GitHubRepositoryDao,
+    branchDao: GitHubBranchDao,
+    permissionDao: GitHubPermissionDao,
+    historyDao: GitHubOperationHistoryDao,
     tokenStore: GitHubTokenStore,
     val preferencesRepository: UserPreferencesRepository? = null,
     val apiClient: GitHubApiClient = GitHubApiClient()
 ) {
+    constructor(
+        db: AtonDatabase,
+        tokenStore: GitHubTokenStore,
+        preferencesRepository: UserPreferencesRepository? = null,
+        apiClient: GitHubApiClient = GitHubApiClient()
+    ) : this(
+        accountDao = db.githubAccountDao(),
+        repoDao = db.githubRepositoryDao(),
+        branchDao = db.githubBranchDao(),
+        permissionDao = db.githubPermissionDao(),
+        historyDao = db.githubOperationHistoryDao(),
+        tokenStore = tokenStore,
+        preferencesRepository = preferencesRepository,
+        apiClient = apiClient
+    )
+
     constructor(
         db: AtonDatabase,
         keyStore: SecureKeyStore,
@@ -35,14 +54,14 @@ class GitHubRepository(
 
     val authManager = GitHubAuthManager(
         apiClient = apiClient,
-        accountDao = db.githubAccountDao(),
+        accountDao = accountDao,
         tokenStore = tokenStore
     )
 
     val repositoryManager = GitHubRepositoryManager(
         apiClient = apiClient,
         authManager = authManager,
-        repoDao = db.githubRepositoryDao()
+        repoDao = repoDao
     )
 
     val fileManager = GitHubFileManager(
@@ -53,7 +72,7 @@ class GitHubRepository(
     val branchManager = GitHubBranchManager(
         apiClient = apiClient,
         authManager = authManager,
-        branchDao = db.githubBranchDao()
+        branchDao = branchDao
     )
 
     val commitManager = GitHubCommitManager(
@@ -88,8 +107,8 @@ class GitHubRepository(
     )
 
     val permissionManager = GitHubPermissionManager(
-        permissionDao = db.githubPermissionDao(),
-        historyDao = db.githubOperationHistoryDao()
+        permissionDao = permissionDao,
+        historyDao = historyDao
     )
 
     val toolRegistry = GitHubToolRegistry(this)

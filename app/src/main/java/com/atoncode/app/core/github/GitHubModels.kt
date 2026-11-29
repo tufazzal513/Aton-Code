@@ -3,9 +3,9 @@ package com.atoncode.app.core.github
 import kotlinx.serialization.Serializable
 
 enum class GitHubAuthMethod(val label: String) {
-    BROWSER_OAUTH("Browser OAuth (PKCE)"),
-    DEVICE_FLOW("Device Flow"),
-    PAT("Personal Access Token")
+    DEVICE_FLOW("Device Flow (Recommended)"),
+    PAT("Personal Access Token"),
+    BROWSER_OAUTH("Browser OAuth (App Links)")
 }
 
 enum class GitHubAccountStatus(val label: String) {

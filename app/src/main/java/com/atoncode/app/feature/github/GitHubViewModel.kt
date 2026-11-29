@@ -240,16 +240,27 @@ class GitHubViewModel(
         if (result.isSuccess) {
             gh.permissionManager.recordOperation(account?.id, repo?.fullName, category, operationName, affectedTarget, "COMPLETED", decisionLabel, null)
         } else {
-            val msg = result.exceptionOrNull()?.message ?: "Operation failed."
-            gh.permissionManager.recordOperation(account?.id, repo?.fullName, category, operationName, affectedTarget, "FAILED", decisionLabel, msg)
-            _uiState.update { it.copy(errorMessage = msg) }
+            val rawMsg = result.exceptionOrNull()?.message ?: "Operation failed."
+            val safeMsg = GitHubSecretRedactor.redact(rawMsg)
+            gh.permissionManager.recordOperation(account?.id, repo?.fullName, category, operationName, affectedTarget, "FAILED", decisionLabel, safeMsg)
+            _uiState.update { it.copy(errorMessage = safeMsg) }
         }
     }
 
     // --- Authentication ---
-    fun startBrowserOAuth(clientId: String): GitHubPkceSession? {
-        return runCatching { gh.authManager.startBrowserOAuthPkce(clientId) }
-            .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+    fun startBrowserOAuth(
+        clientId: String,
+        redirectUri: String = GitHubAuthManager.DEFAULT_REDIRECT_URI,
+        digitalAssetLinksVerified: Boolean = false
+    ): GitHubPkceSession? {
+        return runCatching {
+            gh.authManager.startBrowserOAuthPkce(
+                clientId = clientId,
+                redirectUri = redirectUri,
+                digitalAssetLinksVerified = digitalAssetLinksVerified
+            )
+        }
+            .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message?.let(GitHubSecretRedactor::redact)) } }
             .getOrNull()
     }
 
@@ -261,7 +272,7 @@ class GitHubViewModel(
                 it.copy(
                     isLoading = false,
                     deviceCode = res.getOrNull(),
-                    errorMessage = res.exceptionOrNull()?.message
+                    errorMessage = res.exceptionOrNull()?.message?.let(GitHubSecretRedactor::redact)
                 )
             }
         }
@@ -271,13 +282,18 @@ class GitHubViewModel(
         val code = _uiState.value.deviceCode ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isPollingDevice = true, errorMessage = null) }
-            val res = gh.authManager.pollDeviceAccessToken(clientId, code.deviceCode, code.intervalSeconds)
+            val res = gh.authManager.pollDeviceAccessToken(
+                clientId = clientId,
+                deviceCode = code.deviceCode,
+                initialIntervalSeconds = code.intervalSeconds,
+                expiresInSeconds = code.expiresInSeconds
+            )
             _uiState.update {
                 it.copy(
                     isPollingDevice = false,
                     deviceCode = if (res.isSuccess) null else it.deviceCode,
                     statusMessage = res.getOrNull()?.let { r -> "Connected as @${r.profile.login}" },
-                    errorMessage = res.exceptionOrNull()?.message
+                    errorMessage = res.exceptionOrNull()?.message?.let(GitHubSecretRedactor::redact)
                 )
             }
             if (res.isSuccess) {
@@ -295,7 +311,7 @@ class GitHubViewModel(
                 it.copy(
                     isLoading = false,
                     statusMessage = res.getOrNull()?.let { r -> "Connected as @${r.profile.login}" },
-                    errorMessage = res.exceptionOrNull()?.message
+                    errorMessage = res.exceptionOrNull()?.message?.let(GitHubSecretRedactor::redact)
                 )
             }
             if (res.isSuccess) {
@@ -313,7 +329,7 @@ class GitHubViewModel(
                 it.copy(
                     isLoading = false,
                     statusMessage = res.getOrNull()?.let { p -> "Verified active token for @${p.login}" },
-                    errorMessage = res.exceptionOrNull()?.message
+                    errorMessage = res.exceptionOrNull()?.message?.let(GitHubSecretRedactor::redact)
                 )
             }
         }
@@ -333,6 +349,21 @@ class GitHubViewModel(
             gh.authManager.disconnectAccount(accountId)
             gh.clearSelection()
             _uiState.update { it.copy(selectedRepo = null, repositories = emptyList(), statusMessage = "Disconnected GitHub account") }
+        }
+    }
+
+    fun logoutAllAccounts() {
+        viewModelScope.launch {
+            gh.authManager.logoutAllAccounts()
+            gh.clearSelection()
+            _uiState.update {
+                it.copy(
+                    selectedRepo = null,
+                    repositories = emptyList(),
+                    deviceCode = null,
+                    statusMessage = "Signed out all GitHub accounts and erased Keystore tokens"
+                )
+            }
         }
     }
 

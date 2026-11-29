@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
- * Dynamic factory for GitHub AI Agent tools (~43 tools).
+ * Dynamic factory for GitHub AI Agent tools (63 tools).
  * Filters available tools dynamically based on:
  * - Active GitHub account status (no tools when disconnected/revoked/expired)
  * - Token OAuth scopes (when OAuth classic scopes are present; fine-grained PATs inspect repo capabilities)
@@ -50,6 +50,9 @@ class GitHubToolRegistry(private val github: GitHubRepository) {
             // Read tools (available whenever connected)
             addAll(GitHubAgentTools.readRepoAndFileTools(github))
             addAll(GitHubAgentTools.readPrIssueActionsReleaseTools(github, hasGistScope))
+            if (hasRepoScope && repoCanAdmin) {
+                addAll(GitHubAgentTools.adminReadTools(github))
+            }
 
             // Write / Collaboration / Code tools
             if (allowMutations && hasRepoScope && repoCanPush) {

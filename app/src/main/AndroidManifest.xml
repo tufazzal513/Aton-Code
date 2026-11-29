@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:name="com.atoncode.app.AtonCodeApplication"
@@ -28,15 +29,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="atoncode"
-                    android:host="github"
-                    android:pathPrefix="/oauth/callback" />
-            </intent-filter>
+            <!--
+              Insecure custom URI scheme callbacks (e.g. atoncode://) are intentionally omitted
+              to prevent third-party app intent hijacking. Use GitHub Device Flow (recommended)
+              or Verified Android App Links (https:// + Digital Asset Links assetlinks.json).
+            -->
         </activity>
 
         <service

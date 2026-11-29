@@ -431,7 +431,8 @@ class AgentToolExecutor(
         )
 
         fun sanitizeTextForLog(text: String): String {
-            return secretPattern.replace(text) { "[REDACTED]" }
+            val masked = secretPattern.replace(text) { "[REDACTED]" }
+            return com.atoncode.app.core.github.GitHubSecretRedactor.redact(masked)
         }
     }
 }

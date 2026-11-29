@@ -141,42 +141,213 @@ class SecureKeyStore(context: Context? = null) {
 
     fun encrypt(plaintext: String): String {
         if (plaintext.isEmpty()) return ""
+        val chars = plaintext.toCharArray()
+        return try {
+            encryptChars(chars, KEY_ALIAS)
+        } finally {
+            java.util.Arrays.fill(chars, '\u0000')
+        }
+    }
+
+    fun encryptChars(plainChars: CharArray, alias: String = KEY_ALIAS): String {
+        if (plainChars.isEmpty()) return ""
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-        val encryptedBytes = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-        val payload = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
-        return "$iv:$payload"
+        val requireAuth = alias == BIOMETRIC_KEY_ALIAS
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey(alias = alias, requireUserAuth = requireAuth))
+        return encryptWithCipher(plainChars, cipher)
+    }
+
+    fun getCipherForBiometricEncryption(authValiditySeconds: Int = -1): Cipher {
+        val key = getOrCreateSecretKey(
+            alias = BIOMETRIC_KEY_ALIAS,
+            requireUserAuth = true,
+            authValiditySeconds = authValiditySeconds
+        )
+        return Cipher.getInstance(TRANSFORMATION).apply {
+            init(Cipher.ENCRYPT_MODE, key)
+        }
+    }
+
+    fun getCipherForBiometricDecryption(keyId: String, authValiditySeconds: Int = -1): Cipher? {
+        val encryptedPayload = vaultPrefs?.getString("$KEY_PREFIX$keyId", null).orEmpty()
+        if (encryptedPayload.isEmpty()) return null
+        val parts = encryptedPayload.split(":")
+        if (parts.size != 2) return null
+        return try {
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val key = getOrCreateSecretKey(
+                alias = BIOMETRIC_KEY_ALIAS,
+                requireUserAuth = true,
+                authValiditySeconds = authValiditySeconds
+            )
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun encryptWithCipher(plainChars: CharArray, cipher: Cipher): String {
+        if (plainChars.isEmpty()) return ""
+        val charBuf = java.nio.CharBuffer.wrap(plainChars)
+        val byteBuf = StandardCharsets.UTF_8.encode(charBuf)
+        val plainBytes = ByteArray(byteBuf.remaining())
+        return try {
+            byteBuf.get(plainBytes)
+            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val encryptedBytes = cipher.doFinal(plainBytes)
+            val payload = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
+            "$iv:$payload"
+        } finally {
+            java.util.Arrays.fill(plainBytes, 0.toByte())
+            if (byteBuf.hasArray()) {
+                java.util.Arrays.fill(byteBuf.array(), 0.toByte())
+            }
+        }
     }
 
     fun decrypt(encryptedPayload: String): String {
-        if (encryptedPayload.isEmpty()) return ""
+        val chars = decryptToChars(encryptedPayload, KEY_ALIAS)
+        return try {
+            if (chars.isEmpty()) "" else String(chars)
+        } finally {
+            java.util.Arrays.fill(chars, '\u0000')
+        }
+    }
+
+    fun decryptToChars(encryptedPayload: String, alias: String = KEY_ALIAS): CharArray {
+        if (encryptedPayload.isEmpty()) return CharArray(0)
         val parts = encryptedPayload.split(":")
-        if (parts.size != 2) return ""
+        if (parts.size != 2) return CharArray(0)
         return try {
             val iv = Base64.decode(parts[0], Base64.NO_WRAP)
             val cipherBytes = Base64.decode(parts[1], Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), spec)
-            String(cipher.doFinal(cipherBytes), StandardCharsets.UTF_8)
+            val requireAuth = alias == BIOMETRIC_KEY_ALIAS
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(alias = alias, requireUserAuth = requireAuth), spec)
+            decryptWithCipherToChars(cipherBytes, cipher)
         } catch (_: Exception) {
-            ""
+            CharArray(0)
         }
     }
 
-    fun storeSecret(keyId: String, rawSecret: String): Boolean {
-        val prefs = vaultPrefs ?: return false
-        val trimmed = rawSecret.trim()
-        if (trimmed.isEmpty()) return false
-        val encrypted = encrypt(trimmed)
-        return prefs.edit().putString("$KEY_PREFIX$keyId", encrypted).commit()
+    fun decryptPayloadWithCipherToChars(encryptedPayload: String, cipher: Cipher): CharArray {
+        if (encryptedPayload.isEmpty()) return CharArray(0)
+        val parts = encryptedPayload.split(":")
+        if (parts.size != 2) return CharArray(0)
+        return try {
+            val cipherBytes = Base64.decode(parts[1], Base64.NO_WRAP)
+            decryptWithCipherToChars(cipherBytes, cipher)
+        } catch (_: Exception) {
+            CharArray(0)
+        }
     }
 
-    fun retrieveSecret(keyId: String): String {
-        val prefs = vaultPrefs ?: return ""
+    private fun decryptWithCipherToChars(cipherBytes: ByteArray, cipher: Cipher): CharArray {
+        val plainBytes = cipher.doFinal(cipherBytes)
+        val decodedChars = StandardCharsets.UTF_8.decode(java.nio.ByteBuffer.wrap(plainBytes))
+        return try {
+            val out = CharArray(decodedChars.remaining())
+            decodedChars.get(out)
+            out
+        } finally {
+            java.util.Arrays.fill(plainBytes, 0.toByte())
+            if (decodedChars.hasArray()) {
+                java.util.Arrays.fill(decodedChars.array(), '\u0000')
+            }
+        }
+    }
+
+    fun storeSecret(
+        keyId: String,
+        rawSecret: String,
+        tier: AuthenticationTier = AuthenticationTier.BACKGROUND_SERVICE
+    ): Boolean {
+        val trimmed = rawSecret.trim()
+        if (trimmed.isEmpty()) return false
+        val chars = trimmed.toCharArray()
+        return try {
+            storeSecretChars(keyId, chars, tier)
+        } finally {
+            java.util.Arrays.fill(chars, '\u0000')
+        }
+    }
+
+    fun storeSecretChars(
+        keyId: String,
+        secretChars: CharArray,
+        tier: AuthenticationTier = AuthenticationTier.BACKGROUND_SERVICE
+    ): Boolean {
+        val prefs = vaultPrefs ?: return false
+        if (secretChars.isEmpty()) return false
+        val alias = when (tier) {
+            AuthenticationTier.BACKGROUND_SERVICE -> KEY_ALIAS
+            AuthenticationTier.INTERACTIVE_BIOMETRIC -> BIOMETRIC_KEY_ALIAS
+        }
+        return try {
+            val encrypted = encryptChars(secretChars, alias)
+            if (encrypted.isEmpty()) false else prefs.edit().putString("$KEY_PREFIX$keyId", encrypted).commit()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun storeBiometricSecret(keyId: String, secretChars: CharArray, authenticatedCipher: Cipher): Boolean {
+        val prefs = vaultPrefs ?: return false
+        if (secretChars.isEmpty()) return false
+        return try {
+            val encrypted = encryptWithCipher(secretChars, authenticatedCipher)
+            if (encrypted.isEmpty()) false else prefs.edit().putString("$KEY_PREFIX$keyId", encrypted).commit()
+        } finally {
+            java.util.Arrays.fill(secretChars, '\u0000')
+        }
+    }
+
+    fun retrieveSecret(
+        keyId: String,
+        tier: AuthenticationTier = AuthenticationTier.BACKGROUND_SERVICE
+    ): String {
+        val chars = retrieveSecretChars(keyId, tier)
+        return try {
+            if (chars.isEmpty()) "" else String(chars)
+        } finally {
+            java.util.Arrays.fill(chars, '\u0000')
+        }
+    }
+
+    fun retrieveSecretChars(
+        keyId: String,
+        tier: AuthenticationTier = AuthenticationTier.BACKGROUND_SERVICE
+    ): CharArray {
+        val prefs = vaultPrefs ?: return CharArray(0)
         val encrypted = prefs.getString("$KEY_PREFIX$keyId", null).orEmpty()
-        return if (encrypted.isEmpty()) "" else decrypt(encrypted)
+        if (encrypted.isEmpty()) return CharArray(0)
+        val alias = when (tier) {
+            AuthenticationTier.BACKGROUND_SERVICE -> KEY_ALIAS
+            AuthenticationTier.INTERACTIVE_BIOMETRIC -> BIOMETRIC_KEY_ALIAS
+        }
+        return decryptToChars(encrypted, alias)
+    }
+
+    fun retrieveBiometricSecretChars(keyId: String, authenticatedCipher: Cipher): CharArray {
+        val prefs = vaultPrefs ?: return CharArray(0)
+        val encrypted = prefs.getString("$KEY_PREFIX$keyId", null).orEmpty()
+        return if (encrypted.isEmpty()) CharArray(0) else decryptPayloadWithCipherToChars(encrypted, authenticatedCipher)
+    }
+
+    inline fun <T> withDecryptedSecret(
+        keyId: String,
+        tier: AuthenticationTier = AuthenticationTier.BACKGROUND_SERVICE,
+        block: (CharArray) -> T
+    ): T {
+        val chars = retrieveSecretChars(keyId, tier)
+        return try {
+            block(chars)
+        } finally {
+            java.util.Arrays.fill(chars, '\u0000')
+        }
     }
 
     fun deleteSecret(keyId: String) {

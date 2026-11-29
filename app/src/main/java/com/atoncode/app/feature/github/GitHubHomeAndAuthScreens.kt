@@ -164,17 +164,25 @@ fun GitHubHomeScreen(
                     )
                     SettingsItemRow(
                         title = "Disconnect @${active.login}",
-                        subtitle = "Erase Keystore token and unlink account",
+                        subtitle = "Erase Keystore token and unlink active account",
                         icon = Icons.Rounded.LinkOff,
                         iconTint = MaterialTheme.colorScheme.error,
-                        showDivider = false,
                         onClick = { viewModel.disconnectAccount(active.id) },
                         testTag = "github_disconnect_row"
+                    )
+                    SettingsItemRow(
+                        title = "Sign Out All Accounts",
+                        subtitle = "Revoke all local sessions and wipe Keystore credentials",
+                        icon = Icons.Rounded.DeleteForever,
+                        iconTint = MaterialTheme.colorScheme.error,
+                        showDivider = false,
+                        onClick = { viewModel.logoutAllAccounts() },
+                        testTag = "github_logout_all_row"
                     )
                 } else {
                     SettingsItemRow(
                         title = "Connect GitHub Account",
-                        subtitle = "Browser OAuth (PKCE), Device Flow, or Personal Access Token",
+                        subtitle = "Device Flow (Recommended), Personal Access Token, or verified App Links OAuth",
                         icon = Icons.Rounded.Login,
                         showDivider = false,
                         onClick = { viewModel.navigateTo(GitHubSection.LOGIN) },
@@ -341,10 +349,12 @@ fun GitHubLoginScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var authTab by remember { mutableStateOf(GitHubAuthMethod.PAT) }
+    var authTab by remember { mutableStateOf(GitHubAuthMethod.DEVICE_FLOW) }
     var patInput by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
     var oauthClientId by remember { mutableStateOf("") }
+    var appLinkRedirectUri by remember { mutableStateOf("") }
+    var digitalAssetLinksVerified by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -415,10 +425,10 @@ fun GitHubLoginScreen(
             }
 
             GitHubAuthMethod.BROWSER_OAUTH -> item {
-                SettingsCard(title = "Browser OAuth 2.0 + PKCE") {
+                SettingsCard(title = "Browser OAuth 2.0 + PKCE (Verified App Links)") {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            "Uses S256 PKCE + CSRF state verification with redirect URI `${GitHubAuthManager.DEFAULT_REDIRECT_URI}`. Requires your GitHub App / OAuth Client ID (no secret embedded).",
+                            "Insecure custom URI schemes (atoncode://) are disabled to prevent intent hijacking. Configure a verified HTTPS Android App Link callback (e.g. https://auth.yourdomain.com/github/oauth/callback) backed by /.well-known/assetlinks.json. Uses S256 PKCE + CSRF state with no embedded client secret.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -429,38 +439,70 @@ fun GitHubLoginScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("github_oauth_client_id_input")
                         )
+                        OutlinedTextField(
+                            value = appLinkRedirectUri,
+                            onValueChange = { appLinkRedirectUri = it },
+                            label = { Text("Verified HTTPS App Link Redirect URI") },
+                            placeholder = { Text("https://auth.yourdomain.com/github/oauth/callback") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("github_oauth_redirect_input")
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Checkbox(
+                                checked = digitalAssetLinksVerified,
+                                onCheckedChange = { digitalAssetLinksVerified = it },
+                                modifier = Modifier.testTag("github_oauth_assetlinks_checkbox")
+                            )
+                            Text(
+                                "Digital Asset Links (.well-known/assetlinks.json) verified for this domain",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                         Button(
                             onClick = {
-                                val sess = viewModel.startBrowserOAuth(oauthClientId)
+                                val sess = viewModel.startBrowserOAuth(
+                                    clientId = oauthClientId,
+                                    redirectUri = appLinkRedirectUri,
+                                    digitalAssetLinksVerified = digitalAssetLinksVerified
+                                )
                                 if (sess != null) {
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sess.authorizeUrl)))
                                     }
                                 }
                             },
-                            enabled = oauthClientId.isNotBlank() && !state.isLoading,
+                            enabled = oauthClientId.isNotBlank() && appLinkRedirectUri.isNotBlank() && digitalAssetLinksVerified && !state.isLoading,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("github_oauth_launch_btn")
                         ) {
-                            Text("Authorize in Browser")
+                            Text("Authorize via Verified App Link")
                         }
                     }
                 }
             }
 
             GitHubAuthMethod.DEVICE_FLOW -> item {
-                SettingsCard(title = "GitHub Device Flow") {
+                SettingsCard(title = "GitHub Device Flow (Recommended)") {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            "Recommended for native Android. Uses RFC 8628 out-of-band approval on github.com/login/device — requires no client secret and eliminates custom URI callback interception risks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         OutlinedTextField(
                             value = oauthClientId,
                             onValueChange = { oauthClientId = it },
                             label = { Text("GitHub App / OAuth Client ID") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("github_device_client_id_input")
                         )
                         Button(
                             onClick = { viewModel.requestDeviceCode(oauthClientId) },
                             enabled = oauthClientId.isNotBlank() && !state.isLoading,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("github_device_request_btn")
                         ) {
                             Text("Request Device Code")
                         }
@@ -472,7 +514,7 @@ fun GitHubLoginScreen(
                             ) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Code: ${dc.userCode}", style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
-                                    Text("Open ${dc.verificationUri} and enter this code.", style = MaterialTheme.typography.bodySmall)
+                                    Text("Open ${dc.verificationUri} and enter this code (expires in ${dc.expiresInSeconds / 60}m).", style = MaterialTheme.typography.bodySmall)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(onClick = {
                                             clipboard.setText(AnnotatedString(dc.userCode))
@@ -482,7 +524,8 @@ fun GitHubLoginScreen(
                                         }
                                         Button(
                                             onClick = { viewModel.pollDeviceAuthorization(oauthClientId) },
-                                            enabled = !state.isPollingDevice
+                                            enabled = !state.isPollingDevice,
+                                            modifier = Modifier.testTag("github_device_complete_btn")
                                         ) {
                                             Text(if (state.isPollingDevice) "Waiting…" else "Complete Sign-In")
                                         }

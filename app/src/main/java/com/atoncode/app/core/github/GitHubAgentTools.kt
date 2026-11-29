@@ -17,8 +17,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * Full suite of GitHub AI Agent tools (~43 tools) covering repositories, files, branches, commits,
- * sync, pull requests, issues, Actions workflows, releases/tags, gists, and repo settings.
+ * Full suite of GitHub AI Agent tools (63 tools) covering repositories, files, branches, commits,
+ * sync, pull requests, issues, Actions workflows, releases/tags, gists, webhooks, and repo settings.
  */
 object GitHubAgentTools {
 
@@ -195,7 +195,7 @@ object GitHubAgentTools {
             summarize = { args -> "List collaborators on ${repoRef(args)}" }
         ) { args, _ ->
             val collabs = gh.repositoryManager.listCollaborators(args.str("owner"), args.str("repo")).getOrThrow()
-            val text = collabs.joinToString("\n") { "- @${it.login} (${it.roleName}) admin=${it.canAdmin} push=${it.canPush} pull=${it.canPull}" }.ifBlank { "No collaborators." }
+            val text = collabs.joinToString("\n") { "- @${it.login} (${it.roleName})" }.ifBlank { "No collaborators." }
             ok(name, "Listed ${collabs.size} collaborators", wrapUntrusted("collaborators", text))
         },
 
@@ -209,8 +209,8 @@ object GitHubAgentTools {
             summarize = { args -> "Inspect branch protection for ${args.str("branch")} on ${repoRef(args)}" }
         ) { args, _ ->
             val bp = gh.repositoryManager.getBranchProtection(args.str("owner"), args.str("repo"), args.str("branch")).getOrThrow()
-            val text = "Branch: ${bp.branchName}\nProtected: ${bp.isProtected}\nRequired Reviews: ${bp.requiredApprovingReviewCount} (enforce admins=${bp.enforceAdmins})\nDismiss Stale: ${bp.dismissStaleReviews} | Require Code Owner: ${bp.requireCodeOwnerReviews}\nStatus Checks: ${bp.requiredStatusChecks.joinToString(", ").ifBlank { "none" }}"
-            ok(name, "Branch protection for ${bp.branchName}", text)
+            val text = "Branch: ${bp.branch}\nProtected: ${bp.enabled}\nRequired PR Reviews: ${bp.requirePullRequestReviews} (min=${bp.requiredApprovingReviewCount})\nStatus Checks Required: ${bp.requireStatusChecks} | Enforce Admins: ${bp.enforceAdmins}\nSummary: ${bp.summary}"
+            ok(name, "Branch protection for ${bp.branch}", text)
         }
     )
 
@@ -274,6 +274,27 @@ object GitHubAgentTools {
             val commits = gh.pullRequestManager.listPullRequestCommits(args.str("owner"), args.str("repo"), n).getOrThrow()
             val text = commits.joinToString("\n") { "${it.shortSha} | ${it.authorName} | ${it.authoredAtIso} | ${it.message.lineSequence().firstOrNull().orEmpty()}" }.ifBlank { "No commits." }
             ok(name, "Listed ${commits.size} commits for PR #$n", wrapUntrusted("pr_commits", text))
+        })
+
+        add(ghTool(
+            name = "github_list_pr_comments",
+            description = "List conversation and inline review comments on a Pull Request.",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "number" to intProp("PR number")), listOf("owner", "repo", "number")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.intVal("number") ?: 0) > 0) { "Valid PR number required" } } },
+            target = { args -> listOf("${repoRef(args)}#${args.intVal("number")}:comments") },
+            summarize = { args -> "List comments on PR #${args.intVal("number")}" }
+        ) { args, _ ->
+            val n = args.intVal("number")!!
+            val issueComments = gh.pullRequestManager.listPullRequestComments(args.str("owner"), args.str("repo"), n).getOrThrow()
+            val reviewComments = gh.pullRequestManager.listReviewComments(args.str("owner"), args.str("repo"), n).getOrElse { emptyList() }
+            val text = buildString {
+                appendLine("Issue Comments (${issueComments.size}):")
+                issueComments.forEach { appendLine("- @${it.authorLogin}: ${it.body}") }
+                appendLine("\nReview Comments (${reviewComments.size}):")
+                reviewComments.forEach { appendLine("- @${it.authorLogin} [${it.path ?: "general"}:${it.line ?: 0}]: ${it.body}") }
+            }
+            ok(name, "PR #$n comments (${issueComments.size + reviewComments.size})", wrapUntrusted("pr_comments", text))
         })
 
         add(ghTool(
@@ -342,6 +363,20 @@ object GitHubAgentTools {
         })
 
         add(ghTool(
+            name = "github_get_workflow_run",
+            description = "Inspect metadata, status, conclusion, and head commit for a specific GitHub Actions run.",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "runId" to intProp("Workflow run ID")), listOf("owner", "repo", "runId")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.longVal("runId") ?: 0L) > 0L) { "Valid runId required" } } },
+            target = { args -> listOf("${repoRef(args)}/runs/${args.longVal("runId")}") },
+            summarize = { args -> "Inspect Actions run ${args.longVal("runId")}" }
+        ) { args, _ ->
+            val run = gh.actionsManager.getWorkflowRun(args.str("owner"), args.str("repo"), args.longVal("runId")!!).getOrThrow()
+            val text = "Run #${run.runNumber} (id=${run.id}): ${run.name}\nStatus: ${run.status} | Conclusion: ${run.conclusion ?: "pending"}\nBranch: ${run.headBranch} | SHA: ${run.headSha} | Event: ${run.event}\nURL: ${run.htmlUrl}"
+            ok(name, "Run ${run.id}: ${run.status}", text)
+        })
+
+        add(ghTool(
             name = "github_get_workflow_logs",
             description = "Download and inspect extracted logs and job statuses for a GitHub Actions workflow run.",
             category = GitHubOperationCategory.GITHUB_READ,
@@ -396,7 +431,7 @@ object GitHubAgentTools {
             summarize = { args -> "Inspect release #${args.intVal("releaseId")} in ${repoRef(args)}" }
         ) { args, _ ->
             val r = gh.releaseManager.getRelease(args.str("owner"), args.str("repo"), args.intVal("releaseId")!!.toLong()).getOrThrow()
-            val text = "Release: ${r.name} (${r.tagName})\nDraft: ${r.isDraft} | PreRelease: ${r.isPreRelease}\nPublished: ${r.publishedAtIso}\nNotes:\n${r.body}\nAssets:\n${r.assets.joinToString("\n") { "- ${it.name} (${it.sizeBytes} bytes, downloads=${it.downloadCount})" }}"
+            val text = "Release: ${r.name} (${r.tagName})\nDraft: ${r.isDraft} | PreRelease: ${r.isPrerelease}\nPublished: ${r.publishedAtIso}\nNotes:\n${r.body}\nAssets:\n${r.assets.joinToString("\n") { "- ${it.name} (${it.sizeBytes} bytes, downloads=${it.downloadCount})" }}"
             ok(name, "Release ${r.tagName}", wrapUntrusted("release_details", text))
         })
 
@@ -615,6 +650,22 @@ object GitHubAgentTools {
         ) { args, _ ->
             val res = gh.branchManager.mergeBranches(args.str("owner"), args.str("repo"), args.str("baseBranch"), args.str("headBranch"), args.str("message").ifBlank { null }).getOrThrow()
             ok(name, "Merged ${args.str("headBranch")} -> ${args.str("baseBranch")}", res.message.ifBlank { res.sha })
+        },
+
+        ghTool(
+            name = "github_download_file_to_workspace",
+            description = "Download a single text file from a GitHub repository into the active ATON CODE project workspace.",
+            category = GitHubOperationCategory.GITHUB_FILE_WRITE,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "remotePath" to strProp("Repository file path"), "branch" to strProp("Optional branch"), "localTargetPath" to strProp("Optional destination path in workspace")), listOf("owner", "repo", "remotePath")),
+            validate = { args -> requireRepo(args).mapCatching { require(args.str("remotePath").isNotBlank()) { "remotePath required" } } },
+            target = { args -> listOf(args.str("localTargetPath").ifBlank { args.str("remotePath") }) },
+            summarize = { args -> "Download ${args.str("remotePath")} from ${repoRef(args)} to workspace" }
+        ) { args, context ->
+            val storage = context.storage ?: error("No active ATON CODE project workspace attached.")
+            val remote = args.str("remotePath")
+            val local = args.str("localTargetPath").ifBlank { remote }
+            val savedPath = gh.fileManager.downloadFileToWorkspace(args.str("owner"), args.str("repo"), remote, args.str("branch").ifBlank { null }, storage, local).getOrThrow()
+            ok(name, "Downloaded $remote -> $savedPath", "Saved remote file to local workspace path '$savedPath'", target = savedPath)
         }
     )
 
@@ -643,6 +694,19 @@ object GitHubAgentTools {
         ) { args, _ ->
             val c = gh.pullRequestManager.addComment(args.str("owner"), args.str("repo"), args.intVal("number")!!, args.str("body")).getOrThrow()
             ok(name, "Commented on PR #${args.intVal("number")}", "Comment id=${c.id}")
+        },
+
+        ghTool(
+            name = "github_update_pull_request",
+            description = "Update a Pull Request state ('open' or 'closed').",
+            category = GitHubOperationCategory.GITHUB_PULL_REQUEST,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "number" to intProp("PR number"), "state" to strProp("open or closed")), listOf("owner", "repo", "number", "state")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.intVal("number") ?: 0) > 0 && args.str("state") in setOf("open", "closed")) { "Valid number and state ('open'|'closed') required" } } },
+            target = { args -> listOf("${repoRef(args)}#${args.intVal("number")}") },
+            summarize = { args -> "Set PR #${args.intVal("number")} state to ${args.str("state")}" }
+        ) { args, _ ->
+            val pr = gh.pullRequestManager.updatePullRequestState(args.str("owner"), args.str("repo"), args.intVal("number")!!, args.str("state")).getOrThrow()
+            ok(name, "PR #${pr.number} state=${pr.state}", "Updated PR #${pr.number}: ${pr.htmlUrl}")
         },
 
         ghTool(
@@ -812,6 +876,20 @@ object GitHubAgentTools {
             val runId = args.longVal("runId")!!
             gh.actionsManager.cancelWorkflowRun(args.str("owner"), args.str("repo"), runId).getOrThrow()
             ok(name, "Canceled run $runId", "Cancellation requested for workflow run $runId")
+        },
+
+        ghTool(
+            name = "github_rerun_workflow_jobs",
+            description = "Re-run failed jobs in a GitHub Actions workflow run.",
+            category = GitHubOperationCategory.GITHUB_ACTIONS,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "runId" to intProp("Workflow run ID")), listOf("owner", "repo", "runId")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.longVal("runId") ?: 0L) > 0L) { "runId required" } } },
+            target = { args -> listOf("${repoRef(args)}/runs/${args.longVal("runId")}") },
+            summarize = { args -> "Re-run failed jobs for Actions run ${args.longVal("runId")}" }
+        ) { args, _ ->
+            val runId = args.longVal("runId")!!
+            gh.actionsManager.rerunFailedJobs(args.str("owner"), args.str("repo"), runId).getOrThrow()
+            ok(name, "Re-ran failed jobs for run $runId", "Re-run requested for workflow run $runId")
         }
     )
 
@@ -874,6 +952,50 @@ object GitHubAgentTools {
         ) { args, _ ->
             val topics = gh.repositoryManager.replaceRepositoryTopics(args.str("owner"), args.str("repo"), args.strList("topics")).getOrThrow()
             ok(name, "Updated topics on ${repoRef(args)}", "Topics: ${topics.joinToString(", ")}")
+        },
+
+        ghTool(
+            name = "github_create_webhook",
+            description = "Create an HTTPS repository webhook (requires explicit admin approval).",
+            category = GitHubOperationCategory.GITHUB_ADMIN,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "payloadUrl" to strProp("HTTPS webhook URL"), "events" to strArrayProp("Event names (default push, pull_request)"), "active" to boolProp("Active flag")), listOf("owner", "repo", "payloadUrl")),
+            validate = { args -> requireRepo(args).mapCatching { require(args.str("payloadUrl").startsWith("https://")) { "payloadUrl must start with https://" } } },
+            target = { args -> listOf("${repoRef(args)}:webhook:${args.str("payloadUrl")}") },
+            summarize = { args -> "Create webhook '${args.str("payloadUrl")}' on ${repoRef(args)}" }
+        ) { args, _ ->
+            val events = args.strList("events").ifEmpty { listOf("push", "pull_request") }
+            val hook = gh.repositoryManager.createWebhook(args.str("owner"), args.str("repo"), args.str("payloadUrl"), events, args.boolVal("active") != false).getOrThrow()
+            ok(name, "Created webhook #${hook.id}", "Webhook #${hook.id}: ${hook.configUrl} events=${hook.events.joinToString(",")}")
+        },
+
+        ghTool(
+            name = "github_delete_webhook",
+            description = "Delete a repository webhook permanently (requires explicit admin approval).",
+            category = GitHubOperationCategory.GITHUB_ADMIN,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo"), "hookId" to intProp("Webhook ID")), listOf("owner", "repo", "hookId")),
+            validate = { args -> requireRepo(args).mapCatching { require((args.longVal("hookId") ?: 0L) > 0L) { "Valid hookId required" } } },
+            target = { args -> listOf("${repoRef(args)}:webhook:${args.longVal("hookId")}") },
+            summarize = { args -> "DELETE webhook #${args.longVal("hookId")} on ${repoRef(args)}" }
+        ) { args, _ ->
+            val id = args.longVal("hookId")!!
+            gh.repositoryManager.deleteWebhook(args.str("owner"), args.str("repo"), id).getOrThrow()
+            ok(name, "Deleted webhook #$id", "Deleted webhook #$id on ${repoRef(args)}")
+        }
+    )
+
+    fun adminReadTools(gh: GitHubRepository): List<GitHubAgentTool> = listOf(
+        ghTool(
+            name = "github_list_webhooks",
+            description = "List configured webhooks on a GitHub repository (requires repository admin capability).",
+            category = GitHubOperationCategory.GITHUB_READ,
+            schema = schema(mapOf("owner" to strProp("Owner"), "repo" to strProp("Repo")), listOf("owner", "repo")),
+            validate = { args -> requireRepo(args) },
+            target = { args -> listOf("${repoRef(args)}:webhooks") },
+            summarize = { args -> "List webhooks on ${repoRef(args)}" }
+        ) { args, _ ->
+            val hooks = gh.repositoryManager.listWebhooks(args.str("owner"), args.str("repo")).getOrThrow()
+            val text = hooks.joinToString("\n") { "id=${it.id} active=${it.active} url=${it.configUrl} events=${it.events.joinToString(",")}" }.ifBlank { "No webhooks configured." }
+            ok(name, "Listed ${hooks.size} webhooks", wrapUntrusted("webhooks", text))
         }
     )
 

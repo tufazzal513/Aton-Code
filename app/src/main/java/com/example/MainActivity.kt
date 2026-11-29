@@ -46,9 +46,9 @@ class MainActivity : ComponentActivity() {
         appContainer: com.atoncode.app.AppContainer
     ) {
         val data = intent?.data ?: return
-        if (data.scheme.equals("atoncode", ignoreCase = true) &&
-            data.host.equals("github", ignoreCase = true) &&
-            (data.path ?: "").startsWith("/oauth/callback")
+        if (data.scheme.equals("https", ignoreCase = true) &&
+            !data.host.isNullOrBlank() &&
+            (data.path ?: "").startsWith("/github/oauth/callback")
         ) {
             lifecycleScope.launch {
                 appContainer.repository.gitHubRepository.authManager.handleOAuthCallback(data.toString())
