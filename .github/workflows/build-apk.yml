@@ -1,0 +1,61 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ "main", "arena/**" ]
+  pull_request:
+    branches: [ "main", "arena/**" ]
+  workflow_dispatch:
+
+jobs:
+  build-debug-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. রেপো চেকআউট
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. JDK 17 সেটআপ (AGP 9.1.1-এর জন্য JDK 17 প্রয়োজন)
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      # 3. অ্যান্ড্রয়েড SDK সেটআপ (Compile SDK 36 / Build-Tools 36.0.0)
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          sdk-path: /opt/android-sdk
+          cmdline-tools: latest
+          build-tools: "36.0.0"
+          platforms: "android-36"
+
+      # 4. গ্রেডল 9.3.1 ইনস্টল ও `gradlew` জেনারেট (শুধু wrapper.properties আছে, gradlew স্ক্রিপ্ট নেই)
+      - name: Install Gradle and generate wrapper
+        run: |
+          GRADLE_VERSION=9.3.1
+          wget -q "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -O /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /opt
+          echo "GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
+          echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+          # local.properties তৈরি (SDK পথ নির্দেশিত করে)
+          echo "sdk.dir=/opt/android-sdk" > local.properties
+          # gradlew জেনারেট
+          gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin
+          chmod +x gradlew
+
+      # 5. ডেবাগ APK বিল্ড
+      - name: Assemble Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      # 6. APK আর্টিফ্যাক্ট হিসেবে আপলোড
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aton-code-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
