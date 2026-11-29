@@ -17,7 +17,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. JDK 17 সেটআপ (AGP 9.1.1-এর জন্য JDK 17 প্রয়োজন)
+      # 2. JDK 17 সেটআপ
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -31,7 +31,7 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
-      # 4. গ্রেডল 9.3.1 ইনস্টল (wrapper স্ক্রিপ্ট ছাড়া সরাসরি বাইনারি ব্যবহার করব)
+      # 4. গ্রেডল 9.3.1 ইনস্টল
       - name: Install Gradle
         run: |
           set -euo pipefail
@@ -42,22 +42,11 @@ jobs:
           echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      # 5. ডেবাগ APK বিল্ড (স্ট্যাকট্রেস, নো-প্যারালাল, নো-ডেমন)
+      # 5. ডেবাগ APK বিল্ড
       - name: Assemble Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace --info --console=plain -Dorg.gradle.configuration-cache=false --no-parallel -Dorg.gradle.daemon=false 2>&1
+        run: gradle :app:assembleDebug --no-daemon 2>&1
 
-      # 6. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ডিবাগিংয়ের জন্য)
-      - name: Upload build logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            app/build/reports/
-            app/build/logs/
-          retention-days: 30
-
-      # 7. APK আর্টিফ্যাক্ট হিসেবে আপলোড (সফল হলে)
+      # 6. APK আর্টিফ্যাক্ট হিসেবে আপলোড (সফল হলে)
       - name: Upload Debug APK artifact
         if: success()
         uses: actions/upload-artifact@v4
