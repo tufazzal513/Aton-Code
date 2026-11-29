@@ -25,13 +25,13 @@ jobs:
           java-version: 17
           cache: gradle
 
-      # 3. অ্যান্ড্রয়েড SDK প্ল্যাটফর্ম ও বিল্ড-টুলস ইনস্টল (রানারের পূর্ব-ইনস্টল করা SDK ব্যবহার করা হয়)
+      # 3. অ্যান্ড্রয়েড SDK প্ল্যাটফর্ম ও বিল্ড-টুলস ইনস্টল
       - name: Install Android SDK components
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
-      # 4. গ্রেডল 9.3.1 ইনস্টল ও `gradlew` জেনারেট (শুধু wrapper.properties আছে, gradlew স্ক্রিপ্ট নেই)
+      # 4. গ্রেডল 9.3.1 ইনস্টল ও `gradlew` জেনারেট
       - name: Install Gradle and generate wrapper
         run: |
           GRADLE_VERSION=9.3.1
@@ -39,18 +39,28 @@ jobs:
           unzip -q /tmp/gradle.zip -d /opt
           echo "GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
           echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
-          # local.properties তৈরি (SDK পথ নির্দেশিত করে)
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          # gradlew জেনারেট
           gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin
           chmod +x gradlew
 
-      # 5. ডেবাগ APK বিল্ড
+      # 5. ডেবাগ APK বিল্ড (স্ট্যাকট্রেস সহ)
       - name: Assemble Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace --info
 
-      # 6. APK আর্টিফ্যাক্ট হিসেবে আপলোড
+      # 6. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ডিবাগিংয়ের জন্য)
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            app/build/reports/
+            app/build/logs/
+          retention-days: 30
+
+      # 7. APK আর্টিফ্যাক্ট হিসেবে আপলোড (সফল হলে)
       - name: Upload Debug APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: aton-code-debug-apk
