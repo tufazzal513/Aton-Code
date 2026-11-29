@@ -31,24 +31,20 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
-      # 4. গ্রেডল 9.3.1 ইনস্টল ও `gradlew` জেনারেট
-      - name: Install Gradle and generate wrapper
+      # 4. গ্রেডল 9.3.1 ইনস্টল (wrapper স্ক্রিপ্ট ছাড়া সরাসরি বাইনারি ব্যবহার করব)
+      - name: Install Gradle
         run: |
           set -euo pipefail
           GRADLE_VERSION=9.3.1
           curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /opt
-          export GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}
-          export PATH="$GRADLE_HOME/bin:$PATH"
-          echo "GRADLE_HOME=$GRADLE_HOME" >> "$GITHUB_ENV"
-          echo "$GRADLE_HOME/bin" >> "$GITHUB_PATH"
+          echo "GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
+          echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin
-          chmod +x gradlew
 
       # 5. ডেবাগ APK বিল্ড (স্ট্যাকট্রেস সহ)
       - name: Assemble Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace --info
+        run: gradle :app:assembleDebug --no-daemon --stacktrace --info
 
       # 6. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ডিবাগিংয়ের জন্য)
       - name: Upload build logs on failure
