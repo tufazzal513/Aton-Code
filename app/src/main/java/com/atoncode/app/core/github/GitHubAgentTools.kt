@@ -209,8 +209,8 @@ object GitHubAgentTools {
             summarize = { args -> "Inspect branch protection for ${args.str("branch")} on ${repoRef(args)}" }
         ) { args, _ ->
             val bp = gh.repositoryManager.getBranchProtection(args.str("owner"), args.str("repo"), args.str("branch")).getOrThrow()
-            val text = "Branch: ${bp.branchName}\nProtected: ${bp.isProtected}\nRequired Reviews: ${bp.requiredApprovingReviewCount} (enforce admins=${bp.enforceAdmins})\nDismiss Stale: ${bp.dismissStaleReviews} | Require Code Owner: ${bp.requireCodeOwnerReviews}\nStatus Checks: ${bp.requiredStatusChecks.joinToString(", ").ifBlank { "none" }}"
-            ok(name, "Branch protection for ${bp.branchName}", text)
+            val text = "Branch: ${bp.branch}\nProtected: ${bp.isProtected}\nRequired Reviews: ${bp.requiredApprovingReviewCount} (enforce admins=${bp.enforceAdmins})\nDismiss Stale: ${bp.dismissStaleReviews} | Require Code Owner: ${bp.requireCodeOwnerReviews}\nStatus Checks: ${bp.requiredStatusChecks.joinToString(", ").ifBlank { "none" }}"
+            ok(name, "Branch protection for ${bp.branch}", text)
         }
     )
 
