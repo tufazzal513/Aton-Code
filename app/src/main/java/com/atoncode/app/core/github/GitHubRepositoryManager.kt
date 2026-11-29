@@ -130,10 +130,14 @@ class GitHubRepositoryManager(
         res.onFailure { authManager.handlePossibleUnauthorized(it) }
         res.getOrThrow().first.jsonArray.map { el ->
             val obj = el.jsonObject
+            val perms = obj["permissions"]?.jsonObject
             GitHubCollaborator(
                 login = obj["login"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 roleName = obj["role_name"]?.jsonPrimitive?.contentOrNull ?: "collaborator",
-                avatarUrl = obj["avatar_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                avatarUrl = obj["avatar_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                canAdmin = perms?.get("admin")?.jsonPrimitive?.booleanOrNull == true,
+                canPush = perms?.get("push")?.jsonPrimitive?.booleanOrNull == true,
+                canPull = perms?.get("pull")?.jsonPrimitive?.booleanOrNull != false
             )
         }
     }

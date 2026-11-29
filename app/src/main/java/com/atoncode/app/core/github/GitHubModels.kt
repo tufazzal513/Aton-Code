@@ -207,7 +207,10 @@ data class GitHubBranch(
 data class GitHubCollaborator(
     val login: String,
     val roleName: String,
-    val avatarUrl: String
+    val avatarUrl: String,
+    val canAdmin: Boolean = false,
+    val canPush: Boolean = false,
+    val canPull: Boolean = true
 )
 
 data class GitHubWebhook(
