@@ -190,6 +190,12 @@ fun AtonNavHost(
                             viewModel = vm,
                             onOpenSession = { sessionId ->
                                 navController.navigate(SessionDetailRoute(sessionId))
+                            },
+                            onOpenProviders = {
+                                navController.navigate(ProvidersRoute)
+                            },
+                            onOpenSettings = {
+                                navigateTopLevel(SettingsRoute)
                             }
                         )
                     }

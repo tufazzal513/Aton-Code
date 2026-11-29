@@ -114,6 +114,7 @@ class ChatRepository(
 
     companion object {
         private const val DB_FLUSH_INTERVAL_MS = 400L
+        private const val CONTINUE_PROMPT = "Continue exactly from where you stopped. Do not repeat anything."
     }
 
     fun sendMessage(
@@ -219,6 +220,49 @@ class ChatRepository(
         ).collect { emit(it) }
     }
 
+    fun continueAssistantMessage(
+        sessionId: String,
+        messageId: String,
+        autoFallbackEnabled: Boolean = true,
+        maxHistoryMessages: Int = 12,
+        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
+    ): Flow<SessionStreamUpdate> = flow {
+        val all = store.getMessagesForSession(sessionId)
+        val targetMsg = all.firstOrNull { it.id == messageId }
+        if (targetMsg == null) {
+            emit(SessionStreamUpdate.Failed("Interrupted message could not be found."))
+            return@flow
+        }
+        val hasPartialText = targetMsg.content.isNotBlank() &&
+            !(targetMsg.isError && targetMsg.content == targetMsg.errorMessage) &&
+            !(targetMsg.status == MessageStatus.STOPPED && targetMsg.content == "Generation stopped.")
+        if (targetMsg.role != "assistant" ||
+            (targetMsg.status != MessageStatus.ERROR && targetMsg.status != MessageStatus.STOPPED) ||
+            !hasPartialText
+        ) {
+            emit(SessionStreamUpdate.Failed("Only interrupted assistant messages with partial text can be continued."))
+            return@flow
+        }
+        val precedingUser = all
+            .filter { it.role == "user" && it.createdAt <= targetMsg.createdAt }
+            .lastOrNull()
+        val triggerSeed = precedingUser ?: targetMsg
+
+        executeAssistantStream(
+            sessionId = sessionId,
+            triggerUserMessage = triggerSeed,
+            attachments = emptyList(),
+            autoFallbackEnabled = autoFallbackEnabled,
+            maxHistoryMessages = maxHistoryMessages,
+            contextStrategy = contextStrategy,
+            maxOutputTokens = maxOutputTokens,
+            temperature = temperature,
+            continueTargetMessage = targetMsg
+        ).collect { emit(it) }
+    }
+
     suspend fun deleteMessage(sessionId: String, messageId: String) {
         store.deleteMessageById(messageId)
         val remaining = store.getMessagesForSession(sessionId)
@@ -318,11 +362,47 @@ class ChatRepository(
         maxHistoryMessages: Int,
         contextStrategy: ContextStrategy,
         maxOutputTokens: Int,
-        temperature: Float?
+        temperature: Float?,
+        continueTargetMessage: MessageEntity? = null
     ): Flow<SessionStreamUpdate> = flow {
         val session = store.getSession(sessionId) ?: return@flow
         val provider = store.getProvider(session.providerId)
         val now = System.currentTimeMillis()
+        val existingPrefix = continueTargetMessage?.content.orEmpty()
+
+        suspend fun emitSetupError(
+            providerId: String?,
+            modelId: String?,
+            errText: String,
+            errorType: String
+        ) {
+            val msg = if (continueTargetMessage != null) {
+                finalizeAssistantError(
+                    messageId = continueTargetMessage.id,
+                    sessionId = sessionId,
+                    providerId = providerId,
+                    modelId = modelId,
+                    partialContent = existingPrefix,
+                    errorMessage = errText,
+                    errorType = errorType,
+                    usage = null,
+                    metadataJson = continueTargetMessage.requestMetadataJson.orEmpty(),
+                    createdAt = continueTargetMessage.createdAt
+                )
+            } else {
+                insertErrorAssistantMessage(
+                    sessionId = sessionId,
+                    providerId = providerId,
+                    modelId = modelId,
+                    errorMessage = errText,
+                    errorType = errorType,
+                    timestamp = now + 1
+                )
+            }
+            refreshSessionStats(sessionId, triggerUserMessage.content)
+            emit(SessionStreamUpdate.Failed(errText))
+            emit(SessionStreamUpdate.Finished(msg, null))
+        }
 
         if (provider == null || !provider.isEnabled) {
             val errText = if (provider == null) {
@@ -330,17 +410,7 @@ class ChatRepository(
             } else {
                 "Provider '${provider.name}' is currently disabled. Enable it in Settings → AI Providers."
             }
-            val msg = insertErrorAssistantMessage(
-                sessionId = sessionId,
-                providerId = session.providerId,
-                modelId = session.modelId.ifBlank { null },
-                errorMessage = errText,
-                errorType = ProviderErrorType.ENDPOINT_ERROR.name,
-                timestamp = now + 1
-            )
-            refreshSessionStats(sessionId, triggerUserMessage.content)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
+            emitSetupError(session.providerId, session.modelId.ifBlank { null }, errText, ProviderErrorType.ENDPOINT_ERROR.name)
             return@flow
         }
 
@@ -349,34 +419,14 @@ class ChatRepository(
         }
         if (resolvedModel.isBlank()) {
             val errText = "No model selected for ${provider.name}. Open the Model Selector or Settings → Models to pick or enter a model ID."
-            val msg = insertErrorAssistantMessage(
-                sessionId = sessionId,
-                providerId = provider.id,
-                modelId = null,
-                errorMessage = errText,
-                errorType = ProviderErrorType.MODEL_UNAVAILABLE.name,
-                timestamp = now + 1
-            )
-            refreshSessionStats(sessionId, triggerUserMessage.content)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
+            emitSetupError(provider.id, null, errText, ProviderErrorType.MODEL_UNAVAILABLE.name)
             return@flow
         }
 
         val adapter = adapterProvider(provider)
         if (adapter == null) {
             val errText = "Protocol '${provider.protocol}' is unsupported."
-            val msg = insertErrorAssistantMessage(
-                sessionId = sessionId,
-                providerId = provider.id,
-                modelId = resolvedModel,
-                errorMessage = errText,
-                errorType = ProviderErrorType.UNSUPPORTED_PROTOCOL.name,
-                timestamp = now + 1
-            )
-            refreshSessionStats(sessionId, triggerUserMessage.content)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
+            emitSetupError(provider.id, resolvedModel, errText, ProviderErrorType.UNSUPPORTED_PROTOCOL.name)
             return@flow
         }
 
@@ -391,17 +441,7 @@ class ChatRepository(
                 adapterCapabilities = adapter.capabilities(provider)
             )
             if (!support.isSupported) {
-                val msg = insertErrorAssistantMessage(
-                    sessionId = sessionId,
-                    providerId = provider.id,
-                    modelId = resolvedModel,
-                    errorMessage = support.reason,
-                    errorType = ProviderErrorType.BAD_REQUEST.name,
-                    timestamp = now + 1
-                )
-                refreshSessionStats(sessionId, triggerUserMessage.content)
-                emit(SessionStreamUpdate.Failed(support.reason))
-                emit(SessionStreamUpdate.Finished(msg, null))
+                emitSetupError(provider.id, resolvedModel, support.reason, ProviderErrorType.BAD_REQUEST.name)
                 return@flow
             }
         }
@@ -410,24 +450,27 @@ class ChatRepository(
         val requiresKey = !provider.isLocal && !provider.isCustom
         if (requiresKey && keys.isEmpty()) {
             val errText = "No enabled API key is configured for ${provider.name}. Open Settings → Providers & API Keys to add your key."
-            val msg = insertErrorAssistantMessage(
-                sessionId = sessionId,
-                providerId = provider.id,
-                modelId = resolvedModel,
-                errorMessage = errText,
-                errorType = ProviderErrorType.INVALID_API_KEY.name,
-                timestamp = now + 1
-            )
-            refreshSessionStats(sessionId, triggerUserMessage.content)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
+            emitSetupError(provider.id, resolvedModel, errText, ProviderErrorType.INVALID_API_KEY.name)
             return@flow
         }
 
         val systemPrompt = buildSystemPrompt(session)
         val allMessages = store.getMessagesForSession(sessionId)
+        val contextSourceMessages = if (continueTargetMessage != null) {
+            val targetIdx = allMessages.indexOfFirst { it.id == continueTargetMessage.id }
+            val slice = if (targetIdx >= 0) allMessages.take(targetIdx + 1) else allMessages
+            slice.map { m ->
+                if (m.id == continueTargetMessage.id) {
+                    m.copy(isError = false, status = MessageStatus.COMPLETED)
+                } else {
+                    m
+                }
+            }
+        } else {
+            allMessages
+        }
         val contextBuild = ChatContextBuilder.buildContext(
-            allMessages = allMessages,
+            allMessages = contextSourceMessages,
             systemPrompt = systemPrompt,
             model = modelEntity,
             maxHistoryMessages = maxHistoryMessages,
@@ -436,18 +479,17 @@ class ChatRepository(
         )
         if (contextBuild.exceedsKnownLimit) {
             val errText = contextBuild.errorMessage ?: "Message exceeds model context window."
-            val msg = insertErrorAssistantMessage(
-                sessionId = sessionId,
-                providerId = provider.id,
-                modelId = resolvedModel,
-                errorMessage = errText,
-                errorType = ProviderErrorType.PAYLOAD_TOO_LARGE.name,
-                timestamp = now + 1
-            )
-            refreshSessionStats(sessionId, triggerUserMessage.content)
-            emit(SessionStreamUpdate.Failed(errText))
-            emit(SessionStreamUpdate.Finished(msg, null))
+            emitSetupError(provider.id, resolvedModel, errText, ProviderErrorType.PAYLOAD_TOO_LARGE.name)
             return@flow
+        }
+
+        val requestMessages = if (continueTargetMessage != null) {
+            contextBuild.messages + com.atoncode.app.core.ai.ProviderChatMessage(
+                role = "user",
+                content = CONTINUE_PROMPT
+            )
+        } else {
+            contextBuild.messages
         }
 
         emit(
@@ -476,7 +518,7 @@ class ChatRepository(
 
         val request = ChatCompletionRequest(
             modelId = resolvedModel,
-            messages = contextBuild.messages,
+            messages = requestMessages,
             systemPrompt = systemPrompt,
             stream = provider.supportsStreaming,
             temperature = effectiveTemperature,
@@ -488,37 +530,35 @@ class ChatRepository(
             val initial = keySelectionManager.selectInitialKey(keys, session.preferredApiKeyId, attemptedKeyIds)
             if (initial.selectedKey == null) {
                 val blocked = initial.blockedReason ?: "No usable API keys available."
-                val msg = insertErrorAssistantMessage(
-                    sessionId = sessionId,
-                    providerId = provider.id,
-                    modelId = resolvedModel,
-                    errorMessage = blocked,
-                    errorType = ProviderErrorType.RATE_LIMITED.name,
-                    timestamp = now + 1
-                )
-                refreshSessionStats(sessionId, triggerUserMessage.content)
-                emit(SessionStreamUpdate.Failed(blocked))
-                emit(SessionStreamUpdate.Finished(msg, null))
+                emitSetupError(provider.id, resolvedModel, blocked, ProviderErrorType.RATE_LIMITED.name)
                 return@flow
             }
             initial.selectedKey
         }
 
-        val assistantMsgId = UUID.randomUUID().toString()
-        val assistantCreatedAt = System.currentTimeMillis().coerceAtLeast(triggerUserMessage.createdAt + 1)
+        val assistantMsgId = continueTargetMessage?.id ?: UUID.randomUUID().toString()
+        val assistantCreatedAt = continueTargetMessage?.createdAt
+            ?: System.currentTimeMillis().coerceAtLeast(triggerUserMessage.createdAt + 1)
         store.upsertMessage(
             MessageEntity(
                 id = assistantMsgId,
                 sessionId = sessionId,
                 role = "assistant",
-                content = "",
+                content = existingPrefix,
+                isError = false,
                 status = MessageStatus.STREAMING,
                 providerId = provider.id,
                 modelId = resolvedModel,
+                inputTokens = continueTargetMessage?.inputTokens,
+                outputTokens = continueTargetMessage?.outputTokens,
+                totalTokens = continueTargetMessage?.totalTokens,
                 requestMetadataJson = requestMetadataJson,
                 createdAt = assistantCreatedAt
             )
         )
+        if (continueTargetMessage != null) {
+            emit(SessionStreamUpdate.StreamingText(existingPrefix, "", assistantMsgId))
+        }
 
         val accumulated = StringBuilder()
         var finalized = false
@@ -528,12 +568,12 @@ class ChatRepository(
                 val rawKey = currentKey?.let { secretRetriever(it.id) }
                 if (currentKey != null && rawKey.isNullOrBlank() && requiresKey) {
                     val errText = "Encrypted secret for key '${currentKey.label}' is unavailable. Re-save this API key."
-                    val msg = finalizeAssistantError(
+                    val errMsg = finalizeAssistantError(
                         messageId = assistantMsgId,
                         sessionId = sessionId,
                         providerId = provider.id,
                         modelId = resolvedModel,
-                        partialContent = accumulated.toString(),
+                        partialContent = existingPrefix + accumulated.toString(),
                         errorMessage = errText,
                         errorType = ProviderErrorType.INVALID_API_KEY.name,
                         usage = null,
@@ -542,7 +582,7 @@ class ChatRepository(
                     )
                     refreshSessionStats(sessionId, triggerUserMessage.content)
                     emit(SessionStreamUpdate.Failed(errText))
-                    emit(SessionStreamUpdate.Finished(msg, null))
+                    emit(SessionStreamUpdate.Finished(errMsg, null))
                     finalized = true
                     break
                 }
@@ -557,7 +597,7 @@ class ChatRepository(
                     when (ev) {
                         is ChatStreamEvent.TextDelta -> {
                             accumulated.append(ev.text)
-                            val partial = accumulated.toString()
+                            val partial = existingPrefix + accumulated.toString()
                             emit(SessionStreamUpdate.StreamingText(partial, reasoningAccum.toString(), assistantMsgId))
                             val t = System.currentTimeMillis()
                             if (t - lastDbFlushMs >= DB_FLUSH_INTERVAL_MS) {
@@ -567,7 +607,7 @@ class ChatRepository(
                         }
                         is ChatStreamEvent.ReasoningDelta -> {
                             reasoningAccum.append(ev.text)
-                            emit(SessionStreamUpdate.StreamingText(accumulated.toString(), reasoningAccum.toString(), assistantMsgId))
+                            emit(SessionStreamUpdate.StreamingText(existingPrefix + accumulated.toString(), reasoningAccum.toString(), assistantMsgId))
                         }
                         is ChatStreamEvent.ToolCallDelta -> Unit
                         is ChatStreamEvent.Usage -> {
@@ -575,9 +615,10 @@ class ChatRepository(
                             emit(SessionStreamUpdate.UsageReported(ev.usage))
                         }
                         is ChatStreamEvent.Completed -> {
-                            val finalText = ev.fullText.ifBlank { accumulated.toString() }
+                            val newlyGenerated = ev.fullText.ifBlank { accumulated.toString() }
+                            val finalText = existingPrefix + newlyGenerated
                             val finalUsage = ev.usage ?: streamUsage
-                            if (finalText.isBlank() && ev.toolCalls.isEmpty()) {
+                            if (newlyGenerated.isBlank() && ev.toolCalls.isEmpty()) {
                                 val emptyErr = ProviderError(
                                     type = ProviderErrorType.ENDPOINT_ERROR,
                                     message = "${provider.name} returned an empty response."
@@ -587,7 +628,7 @@ class ChatRepository(
                                     sessionId = sessionId,
                                     providerId = provider.id,
                                     modelId = resolvedModel,
-                                    partialContent = "",
+                                    partialContent = existingPrefix,
                                     errorMessage = emptyErr.message,
                                     errorType = emptyErr.type.name,
                                     usage = finalUsage,
@@ -616,6 +657,21 @@ class ChatRepository(
                                         totalTokens = finalUsage.totalTokens
                                     )
                                 }
+                                val mergedInput = if (finalUsage != null) {
+                                    (continueTargetMessage?.inputTokens ?: 0) + finalUsage.inputTokens
+                                } else {
+                                    continueTargetMessage?.inputTokens
+                                }
+                                val mergedOutput = if (finalUsage != null) {
+                                    (continueTargetMessage?.outputTokens ?: 0) + finalUsage.outputTokens
+                                } else {
+                                    continueTargetMessage?.outputTokens
+                                }
+                                val mergedTotal = if (finalUsage != null) {
+                                    (continueTargetMessage?.totalTokens ?: 0) + finalUsage.totalTokens
+                                } else {
+                                    continueTargetMessage?.totalTokens
+                                }
                                 val assistantMsg = MessageEntity(
                                     id = assistantMsgId,
                                     sessionId = sessionId,
@@ -625,9 +681,9 @@ class ChatRepository(
                                     status = MessageStatus.COMPLETED,
                                     providerId = provider.id,
                                     modelId = resolvedModel,
-                                    inputTokens = finalUsage?.inputTokens,
-                                    outputTokens = finalUsage?.outputTokens,
-                                    totalTokens = finalUsage?.totalTokens,
+                                    inputTokens = mergedInput,
+                                    outputTokens = mergedOutput,
+                                    totalTokens = mergedTotal,
                                     requestMetadataJson = requestMetadataJson,
                                     createdAt = assistantCreatedAt
                                 )
@@ -684,7 +740,7 @@ class ChatRepository(
                         sessionId = sessionId,
                         providerId = provider.id,
                         modelId = resolvedModel,
-                        partialContent = accumulated.toString(),
+                        partialContent = existingPrefix + accumulated.toString(),
                         errorMessage = err.message,
                         errorType = err.type.name,
                         usage = streamUsage,
@@ -700,7 +756,7 @@ class ChatRepository(
         } catch (ce: CancellationException) {
             if (!finalized) {
                 withContext(NonCancellable) {
-                    val preserved = accumulated.toString()
+                    val preserved = existingPrefix + accumulated.toString()
                     val stoppedMsg = MessageEntity(
                         id = assistantMsgId,
                         sessionId = sessionId,
@@ -710,6 +766,9 @@ class ChatRepository(
                         status = MessageStatus.STOPPED,
                         providerId = provider.id,
                         modelId = resolvedModel,
+                        inputTokens = continueTargetMessage?.inputTokens,
+                        outputTokens = continueTargetMessage?.outputTokens,
+                        totalTokens = continueTargetMessage?.totalTokens,
                         requestMetadataJson = requestMetadataJson,
                         createdAt = assistantCreatedAt
                     )

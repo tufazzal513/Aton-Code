@@ -24,6 +24,7 @@ import com.atoncode.app.core.database.CustomCommandEntity
 import com.atoncode.app.core.database.FileChangeEntity
 import com.atoncode.app.core.database.McpServerEntity
 import com.atoncode.app.core.database.MessageEntity
+import com.atoncode.app.core.database.MessageStatus
 import com.atoncode.app.core.database.ModelEntity
 import com.atoncode.app.core.database.PermissionRuleEntity
 import com.atoncode.app.core.database.ProjectEntity
@@ -292,6 +293,24 @@ class AtonRepository(
         temperature = temperature
     )
 
+    fun continueAssistantMessage(
+        sessionId: String,
+        messageId: String,
+        autoFallbackEnabled: Boolean = true,
+        maxHistoryMessages: Int = 12,
+        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
+    ): Flow<SessionStreamUpdate> = chatRepository.continueAssistantMessage(
+        sessionId = sessionId,
+        messageId = messageId,
+        autoFallbackEnabled = autoFallbackEnabled,
+        maxHistoryMessages = maxHistoryMessages,
+        contextStrategy = contextStrategy,
+        maxOutputTokens = maxOutputTokens,
+        temperature = temperature
+    )
+
     suspend fun deleteMessage(sessionId: String, messageId: String) {
         chatRepository.deleteMessage(sessionId, messageId)
     }
@@ -344,6 +363,67 @@ class AtonRepository(
         }
         db.projectDao().upsert(entity)
         return entity
+    }
+
+    suspend fun registerNamedProject(
+        displayPath: String,
+        customName: String
+    ): ProjectEntity? {
+        val cleanPath = displayPath.trim()
+        val cleanName = customName.trim().ifBlank {
+            cleanPath.trimEnd('/').substringAfterLast('/').substringAfterLast(':').trim()
+        }
+        if (cleanPath.isBlank() && cleanName.isBlank()) return null
+
+        val allExisting = db.projectDao().observeAll().first()
+        val matched = allExisting.firstOrNull { project ->
+            (cleanPath.isNotBlank() && project.displayPath.equals(cleanPath, ignoreCase = true)) ||
+                (cleanName.isNotBlank() && project.name.equals(cleanName, ignoreCase = true))
+        }
+        val now = System.currentTimeMillis()
+        if (matched != null) {
+            val updated = matched.copy(
+                name = cleanName.ifBlank { matched.name },
+                displayPath = cleanPath.ifBlank { matched.displayPath },
+                lastOpenedAt = now
+            )
+            db.projectDao().upsert(updated)
+            return updated
+        }
+
+        val resolvedName = cleanName.ifBlank { "Project" }
+        val resolvedPath = cleanPath.ifBlank { "~/$resolvedName" }
+        val entity = ProjectEntity(
+            id = UUID.randomUUID().toString(),
+            name = resolvedName,
+            description = "",
+            treeUri = "",
+            displayPath = resolvedPath,
+            lastOpenedAt = now,
+            createdAt = now
+        )
+        db.projectDao().upsert(entity)
+        return entity
+    }
+
+    suspend fun addSessionCopyContextNote(
+        sessionId: String,
+        sourceFolder: String,
+        whatToCopy: String
+    ) {
+        val cleanSource = sourceFolder.trim()
+        if (cleanSource.isBlank()) return
+        val scopeText = whatToCopy.trim().ifBlank { "everything (features, UI, and logic)" }
+        db.messageDao().insert(
+            MessageEntity(
+                id = UUID.randomUUID().toString(),
+                sessionId = sessionId,
+                role = "system",
+                content = "Copy from another project (read-only reference): $cleanSource\nScope: $scopeText",
+                status = MessageStatus.COMPLETED,
+                createdAt = System.currentTimeMillis()
+            )
+        )
     }
 
     suspend fun updateProjectMetadata(projectId: String, name: String, description: String) {
@@ -791,19 +871,21 @@ class AtonRepository(
 
             val discovered: List<DiscoveredModel> = adapter.discoverModels(provider, rawKey).getOrThrow()
             val existingModels = db.modelDao().observeForProvider(providerId).first()
+            val existingByModelId = existingModels.associateBy { it.modelId }
             val defaultId = existingModels.firstOrNull { it.isDefault }?.modelId ?: provider.defaultModelId
             val now = System.currentTimeMillis()
 
             db.modelDao().clearDiscoveredForProvider(providerId)
             val entities = discovered.map { m ->
+                val existing = existingByModelId[m.modelId]
                 ModelEntity(
                     id = "${providerId}_${m.modelId}",
                     providerId = providerId,
                     modelId = m.modelId,
                     displayName = m.displayName,
-                    isCustom = false,
+                    isCustom = existing?.isCustom ?: false,
                     isDefault = m.modelId == defaultId,
-                    contextWindow = m.contextWindow,
+                    contextWindow = m.contextWindow ?: existing?.contextWindow,
                     supportsText = m.supportsText,
                     supportsStreaming = m.supportsStreaming,
                     supportsImageInput = m.supportsImageInput,
@@ -830,13 +912,15 @@ class AtonRepository(
     ): ModelEntity {
         val cleanId = modelId.trim()
         require(cleanId.isNotBlank()) { "Model ID cannot be blank" }
+        val existing = db.modelDao().observeForProvider(providerId).first().firstOrNull { it.modelId == cleanId }
         val entity = ModelEntity(
             id = "${providerId}_${cleanId}",
             providerId = providerId,
             modelId = cleanId,
-            displayName = displayName?.trim()?.ifBlank { cleanId } ?: cleanId,
+            displayName = displayName?.trim()?.ifBlank { cleanId } ?: existing?.displayName ?: cleanId,
             isCustom = true,
             isDefault = setAsDefault,
+            contextWindow = existing?.contextWindow,
             supportsText = true
         )
         db.modelDao().upsert(entity)
@@ -844,6 +928,10 @@ class AtonRepository(
             setDefaultModelForProvider(providerId, cleanId)
         }
         return entity
+    }
+
+    suspend fun updateModelContextWindow(modelEntityId: String, contextWindow: Int?) {
+        db.modelDao().updateContextWindow(modelEntityId, contextWindow?.takeIf { it > 0 })
     }
 
     suspend fun setDefaultModelForProvider(providerId: String, modelId: String) {

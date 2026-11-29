@@ -98,6 +98,8 @@ data class AtonSemanticColors(
     val warningContainer: Color,
     val planAccent: Color,
     val planContainer: Color,
+    val bannerTealContainer: Color,
+    val bannerTealContent: Color,
     val codeSurface: Color,
     val subtleBorder: Color,
     val mutedText: Color
@@ -112,6 +114,8 @@ val LocalAtonColors = staticCompositionLocalOf {
         warningContainer = AtonWarningContainer,
         planAccent = AtonPlanPurple,
         planContainer = AtonPlanPurpleContainer,
+        bannerTealContainer = AtonTealBannerDark,
+        bannerTealContent = AtonTealBannerDarkContent,
         codeSurface = Color(0xFF0D1117),
         subtleBorder = AtonDarkBorder,
         mutedText = AtonDarkTextMuted
@@ -139,6 +143,8 @@ fun AtonCodeTheme(
             warningContainer = AtonWarningContainer,
             planAccent = AtonPlanPurple,
             planContainer = AtonPlanPurpleContainer,
+            bannerTealContainer = AtonTealBannerDark,
+            bannerTealContent = AtonTealBannerDarkContent,
             codeSurface = Color(0xFF0D1117),
             subtleBorder = AtonDarkBorder,
             mutedText = AtonDarkTextMuted
@@ -152,6 +158,8 @@ fun AtonCodeTheme(
             warningContainer = Color(0xFFFEF3C7),
             planAccent = Color(0xFF7E22CE),
             planContainer = Color(0xFFF3E8FF),
+            bannerTealContainer = AtonTealBannerLight,
+            bannerTealContent = AtonTealBannerLightContent,
             codeSurface = Color(0xFFF1F5F9),
             subtleBorder = AtonLightBorder,
             mutedText = AtonLightTextMuted

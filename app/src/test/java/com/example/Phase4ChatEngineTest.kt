@@ -849,4 +849,65 @@ class Phase4ChatEngineTest {
         assertEquals(1, inlineSpans.filterIsInstance<InlineSpan.Link>().size)
         assertEquals("https://kotlinlang.org", inlineSpans.filterIsInstance<InlineSpan.Link>().single().url)
     }
+
+    // 17. Continuing an interrupted or stopped assistant message appends to the SAME message without storing extra user prompt
+    @Test
+    fun `17 continueAssistantMessage appends to same message and handles failure or stop without extra user turn`() = runTest {
+        val store = InMemoryChatStore()
+        seedBasicSession(store)
+        val capturedBodies = mutableListOf<String>()
+        var attempt = 0
+        val client = mockHttpClient { req, body ->
+            capturedBodies += body
+            attempt++
+            when (attempt) {
+                1 -> sseResponse(
+                    req,
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Part 1 \"}}]}\n\ndata: {\"error\":{\"message\":\"drop\"}}\n"
+                )
+                2 -> sseResponse(
+                    req,
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Part 2 \"}}]}\n\ndata: {\"error\":{\"message\":\"drop 2\"}}\n"
+                )
+                else -> sseResponse(
+                    req,
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Part 3.\"}}]}\n\ndata: [DONE]\n"
+                )
+            }
+        }
+        val registry = ProviderAdapterRegistry(client)
+        val repo = ChatRepository(store, { "secret" }, { registry.adapterFor(it) })
+
+        // First call fails mid-stream keeping "Part 1 "
+        repo.sendMessage("sess-1", "Write story").toList()
+        val initialMsgs = store.getMessagesForSession("sess-1")
+        assertEquals(2, initialMsgs.size)
+        val targetId = initialMsgs[1].id
+        assertEquals("Part 1 ", initialMsgs[1].content)
+        assertEquals(MessageStatus.ERROR, initialMsgs[1].status)
+
+        // Second call (continue) fails mid-stream after emitting "Part 2 " -> keeps "Part 1 Part 2 " on SAME message
+        val failContinue = repo.continueAssistantMessage("sess-1", targetId).toList()
+        val failFinished = failContinue.filterIsInstance<SessionStreamUpdate.Finished>().single()
+        assertEquals(targetId, failFinished.message.id)
+        assertEquals(MessageStatus.ERROR, failFinished.message.status)
+        assertEquals("Part 1 Part 2 ", failFinished.message.content)
+        assertEquals(2, store.getMessagesForSession("sess-1").size)
+
+        // Third call (continue) succeeds -> appends "Part 3." on SAME message and marks COMPLETED
+        val okContinue = repo.continueAssistantMessage("sess-1", targetId).toList()
+        val okFinished = okContinue.filterIsInstance<SessionStreamUpdate.Finished>().single()
+        assertEquals(targetId, okFinished.message.id)
+        assertEquals(MessageStatus.COMPLETED, okFinished.message.status)
+        assertFalse(okFinished.message.isError)
+        assertEquals("Part 1 Part 2 Part 3.", okFinished.message.content)
+
+        // Verify extra continue prompt was sent in request but never stored
+        val lastBody = capturedBodies.last()
+        assertTrue(lastBody.contains("Part 1 Part 2 "))
+        assertTrue(lastBody.contains("Continue exactly from where you stopped. Do not repeat anything."))
+        val finalMsgs = store.getMessagesForSession("sess-1")
+        assertEquals(2, finalMsgs.size)
+        assertFalse(finalMsgs.any { it.content.contains("Continue exactly from where you stopped") })
+    }
 }

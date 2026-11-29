@@ -51,7 +51,8 @@ data class UserPreferences(
     val githubSelectedOwner: String = "",
     val githubSelectedRepo: String = "",
     val githubSelectedBranch: String = "",
-    val githubPermissionMode: String = "ASK_EVERY_TIME"
+    val githubPermissionMode: String = "ASK_EVERY_TIME",
+    val backgroundOnboardingDismissed: Boolean = false
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -88,6 +89,7 @@ class UserPreferencesRepository(private val context: Context) {
         val GITHUB_SELECTED_REPO = stringPreferencesKey("github_selected_repo")
         val GITHUB_SELECTED_BRANCH = stringPreferencesKey("github_selected_branch")
         val GITHUB_PERMISSION_MODE = stringPreferencesKey("github_permission_mode")
+        val BACKGROUND_ONBOARDING_DISMISSED = booleanPreferencesKey("background_onboarding_dismissed")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.atonDataStore.data.map { prefs ->
@@ -122,7 +124,8 @@ class UserPreferencesRepository(private val context: Context) {
             githubSelectedOwner = prefs[Keys.GITHUB_SELECTED_OWNER] ?: "",
             githubSelectedRepo = prefs[Keys.GITHUB_SELECTED_REPO] ?: "",
             githubSelectedBranch = prefs[Keys.GITHUB_SELECTED_BRANCH] ?: "",
-            githubPermissionMode = prefs[Keys.GITHUB_PERMISSION_MODE] ?: "ASK_EVERY_TIME"
+            githubPermissionMode = prefs[Keys.GITHUB_PERMISSION_MODE] ?: "ASK_EVERY_TIME",
+            backgroundOnboardingDismissed = prefs[Keys.BACKGROUND_ONBOARDING_DISMISSED] ?: false
         )
     }
 
@@ -252,5 +255,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setGitHubPermissionMode(modeName: String) {
         context.atonDataStore.edit { it[Keys.GITHUB_PERMISSION_MODE] = modeName }
+    }
+
+    suspend fun setBackgroundOnboardingDismissed(dismissed: Boolean) {
+        context.atonDataStore.edit { it[Keys.BACKGROUND_ONBOARDING_DISMISSED] = dismissed }
     }
 }

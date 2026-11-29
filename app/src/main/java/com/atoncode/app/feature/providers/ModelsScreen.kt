@@ -1,6 +1,7 @@
 package com.atoncode.app.feature.providers
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,11 +20,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -41,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +52,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -177,6 +183,18 @@ class ModelsViewModel(
         }
     }
 
+    fun updateModelContextWindow(model: ModelEntity, contextWindow: Int?) {
+        viewModelScope.launch {
+            repository.updateModelContextWindow(model.id, contextWindow)
+            val status = if (contextWindow != null && contextWindow > 0) {
+                "Saved context window ($contextWindow tokens) for ${model.modelId}."
+            } else {
+                "Cleared context window for ${model.modelId}."
+            }
+            discoveryState.value = Triple(false, status, true)
+        }
+    }
+
     class Factory(
         private val initialProviderId: String?,
         private val repository: AtonRepository,
@@ -199,6 +217,7 @@ fun ModelsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val provider = uiState.selectedProvider
     var showAddManualDialog by remember { mutableStateOf(false) }
+    var editingContextModel by remember { mutableStateOf<ModelEntity?>(null) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -361,6 +380,8 @@ fun ModelsScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { editingContextModel = model }
                                 .testTag("model_card_${model.modelId}")
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
@@ -385,6 +406,19 @@ fun ModelsScreen(
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
+                                    IconButton(
+                                        onClick = { editingContextModel = model },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("edit_context_window_${model.modelId}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Edit context window",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                     if (isDefault) {
                                         Surface(
                                             shape = MaterialTheme.shapes.extraSmall,
@@ -413,8 +447,8 @@ fun ModelsScreen(
                                     if (model.supportsImageInput == true) add("Vision")
                                     if (model.supportsToolCalling == true) add("Tools")
                                     if (model.supportsStructuredOutput == true) add("JSON")
-                                    model.contextWindow?.let { ctx ->
-                                        add(if (ctx >= 1000) "${ctx / 1000}K ctx" else "$ctx ctx")
+                                    model.contextWindow?.takeIf { it > 0 }?.let { ctx ->
+                                        add(if (ctx >= 1000 && ctx % 1000 == 0) "${ctx / 1000}K ctx" else "$ctx ctx")
                                     }
                                     if (model.isCustom) add("Manual")
                                 }
@@ -487,6 +521,61 @@ fun ModelsScreen(
                     onClick = {
                         viewModel.addManualModel(modelIdInput, makeDefault)
                         showAddManualDialog = false
+                    }
+                )
+            }
+        )
+    }
+
+    editingContextModel?.let { target ->
+        var ctxInput by remember(target.id) {
+            mutableStateOf(target.contextWindow?.takeIf { it > 0 }?.toString().orEmpty())
+        }
+        val trimmed = ctxInput.trim()
+        val parsed = if (trimmed.isEmpty()) null else trimmed.toIntOrNull()
+        val isValid = trimmed.isEmpty() || (parsed != null && parsed > 0)
+
+        AlertDialog(
+            onDismissRequest = { editingContextModel = null },
+            title = { Text("Edit Context Window") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = target.modelId,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = ctxInput,
+                        onValueChange = { raw -> ctxInput = raw.filter { it.isDigit() } },
+                        label = { Text("Context window (tokens)") },
+                        placeholder = { Text("Empty = unknown") },
+                        supportingText = {
+                            Text(
+                                if (isValid) "Leave empty if unknown. Used by Token-Aware Budget."
+                                else "Enter a valid positive token count."
+                            )
+                        },
+                        isError = !isValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("context_window_input")
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingContextModel = null }) { Text("Cancel") }
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = "Save",
+                    enabled = isValid,
+                    testTag = "save_context_window_button",
+                    onClick = {
+                        viewModel.updateModelContextWindow(target, parsed)
+                        editingContextModel = null
                     }
                 )
             }

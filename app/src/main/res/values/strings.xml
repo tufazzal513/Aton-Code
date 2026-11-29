@@ -18,4 +18,11 @@
     <string name="action_save">Save</string>
     <string name="action_delete">Delete</string>
     <string name="action_rename">Rename</string>
+    <string name="sessions_title">Sessions</string>
+    <string name="sessions_new_fab">New session</string>
+    <string name="sessions_add_key_banner_title">First add a provider API key</string>
+    <string name="sessions_add_key_banner_subtitle">Tap here: Anthropic, OpenAI, OpenRouter, Gemini, Groq, DeepSeek, Ollama…</string>
+    <string name="bg_work_dialog_title">Allow background work</string>
+    <string name="bg_work_dialog_intro">ATON CODE keeps working in a foreground service even when the screen is off or the phone is locked. To do that reliably it needs the permissions below.</string>
+    <string name="new_session_dialog_title">New session</string>
 </resources>

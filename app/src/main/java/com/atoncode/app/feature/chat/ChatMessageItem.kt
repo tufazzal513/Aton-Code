@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Settings
@@ -70,10 +71,12 @@ fun ChatMessageItem(
     liveReasoningText: String = "",
     streamingStartedAtMs: Long? = null,
     firstTokenAtMs: Long? = null,
+    streamingPrefixChars: Int = 0,
     providerBaseUrl: String? = null,
     errorElapsedSeconds: Long? = null,
     onCopied: (String) -> Unit,
     onRetry: (() -> Unit)? = null,
+    onContinue: (() -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onOpenProviders: (() -> Unit)? = null,
@@ -349,11 +352,12 @@ fun ChatMessageItem(
                         }
                     }
                     val totalSec = ((nowMs - streamingStartedAtMs).coerceAtLeast(0L) / 1000L)
-                    val statusLine = if (firstTokenAtMs == null || displayContent.isEmpty()) {
+                    val receivedChars = (displayContent.length - streamingPrefixChars).coerceAtLeast(0)
+                    val statusLine = if (firstTokenAtMs == null || receivedChars == 0) {
                         "Waiting for the model… ${totalSec}s"
                     } else {
                         val secSinceFirst = ((nowMs - firstTokenAtMs).coerceAtLeast(1000L)) / 1000.0
-                        val tokPerSec = (displayContent.length / 4.0) / secSinceFirst
+                        val tokPerSec = (receivedChars / 4.0) / secSinceFirst
                         String.format(Locale.US, "Writing… %ds · ≈%.1f tok/s", totalSec, tokPerSec)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -395,7 +399,14 @@ fun ChatMessageItem(
 
                 // Footer: actual reported usage + contextual actions
                 val hasUsage = message.inputTokens != null || message.outputTokens != null || message.totalTokens != null
-                val showActionsRow = !isLiveBubble && !isUser && (hasUsage || message.isError || (isLatestAssistant && onRegenerate != null))
+                val canContinue = !isUser && !isSystem &&
+                    (message.status == MessageStatus.ERROR || message.status == MessageStatus.STOPPED) &&
+                    message.content.isNotBlank() &&
+                    !(message.isError && message.content == message.errorMessage) &&
+                    !(message.status == MessageStatus.STOPPED && message.content == "Generation stopped.") &&
+                    onContinue != null
+                val showActionsRow = !isLiveBubble && !isUser &&
+                    (hasUsage || message.isError || canContinue || (isLatestAssistant && onRegenerate != null))
 
                 if (showActionsRow) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -424,6 +435,16 @@ fun ChatMessageItem(
                             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                             verticalArrangement = Arrangement.Center
                         ) {
+                            if (canContinue) {
+                                TextButton(
+                                    onClick = onContinue,
+                                    modifier = Modifier.testTag("continue_message_${message.id}")
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Continue", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                             if (message.isError && onRetry != null) {
                                 TextButton(
                                     onClick = onRetry,

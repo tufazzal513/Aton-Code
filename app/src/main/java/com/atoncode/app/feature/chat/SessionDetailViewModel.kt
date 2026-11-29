@@ -72,6 +72,7 @@ data class SessionDetailUiState(
     val backgroundWorkEnabled: Boolean = true,
     val streamingStartedAtMs: Long? = null,
     val firstTokenAtMs: Long? = null,
+    val streamingPrefixLength: Int = 0,
     val failedMessageDurationsSec: Map<String, Long> = emptyMap()
 )
 
@@ -89,6 +90,7 @@ private data class StreamingRuntimeState(
     val snackbarEvent: String? = null,
     val streamingStartedAtMs: Long? = null,
     val firstTokenAtMs: Long? = null,
+    val streamingPrefixLength: Int = 0,
     val agentStartedAtMs: Long? = null,
     val agentFirstTokenAtMs: Long? = null,
     val pendingAgentFailureTiming: Pair<Long, Long>? = null,
@@ -256,7 +258,7 @@ class SessionDetailViewModel(
             contextLimit = cfg.contextLimit,
             maxOutputTokens = cfg.maxOutputTokens,
             temperature = cfg.temperature,
-            knownContextWindow = modelEntity?.contextWindow,
+            knownContextWindow = modelEntity?.contextWindow?.takeIf { it > 0 },
             activeContextNotice = stream.activeContextNotice,
             isSummarizing = stream.isSummarizing,
             snackbarEvent = stream.snackbarEvent,
@@ -264,6 +266,7 @@ class SessionDetailViewModel(
             backgroundWorkEnabled = cfg.backgroundWorkEnabled,
             streamingStartedAtMs = effectiveStartedAtMs,
             firstTokenAtMs = effectiveFirstTokenAtMs,
+            streamingPrefixLength = if (stream.isStreaming) stream.streamingPrefixLength else 0,
             failedMessageDurationsSec = stream.failedMessageDurationsSec
         )
     }.stateIn(
@@ -472,6 +475,23 @@ class SessionDetailViewModel(
         }
     }
 
+    fun continueMessage(messageId: String) {
+        if (uiState.value.isStreaming) return
+        val target = uiState.value.messages.firstOrNull { it.id == messageId } ?: return
+        val existingLength = target.content.length
+        launchStream(initialPrefixLength = existingLength) { prefs ->
+            repository.continueAssistantMessage(
+                sessionId = sessionId,
+                messageId = messageId,
+                autoFallbackEnabled = prefs.autoFallback,
+                maxHistoryMessages = prefs.contextLimit,
+                contextStrategy = prefs.contextStrategy,
+                maxOutputTokens = prefs.maxOutputTokens,
+                temperature = prefs.temperature
+            )
+        }
+    }
+
     fun deleteMessage(messageId: String) {
         if (uiState.value.isStreaming) return
         viewModelScope.launch {
@@ -488,7 +508,10 @@ class SessionDetailViewModel(
         val temperature: Float
     )
 
-    private fun launchStream(flowFactory: (StreamPrefs) -> Flow<SessionStreamUpdate>) {
+    private fun launchStream(
+        initialPrefixLength: Int = 0,
+        flowFactory: (StreamPrefs) -> Flow<SessionStreamUpdate>
+    ) {
         activeStreamJob?.cancel()
         activeStreamJob = viewModelScope.launch {
             val prefs = preferencesRepository.preferencesFlow.first()
@@ -501,7 +524,8 @@ class SessionDetailViewModel(
                 fallbackNotice = null,
                 liveUsage = null,
                 streamingStartedAtMs = startedAtMs,
-                firstTokenAtMs = null
+                firstTokenAtMs = null,
+                streamingPrefixLength = initialPrefixLength
             )
             try {
                 flowFactory(
@@ -527,7 +551,7 @@ class SessionDetailViewModel(
                         }
                         is SessionStreamUpdate.StreamingText -> {
                             val currentFirstToken = runtimeState.value.firstTokenAtMs
-                            val nextFirstToken = if (currentFirstToken == null && update.partialText.isNotEmpty()) {
+                            val nextFirstToken = if (currentFirstToken == null && update.partialText.length > initialPrefixLength) {
                                 System.currentTimeMillis()
                             } else {
                                 currentFirstToken
@@ -557,6 +581,7 @@ class SessionDetailViewModel(
                                 liveUsage = update.usage ?: runtimeState.value.liveUsage,
                                 streamingStartedAtMs = null,
                                 firstTokenAtMs = null,
+                                streamingPrefixLength = 0,
                                 failedMessageDurationsSec = updatedDurations
                             )
                         }
@@ -567,7 +592,8 @@ class SessionDetailViewModel(
                                 streamingText = "",
                                 streamingReasoning = "",
                                 streamingStartedAtMs = null,
-                                firstTokenAtMs = null
+                                firstTokenAtMs = null,
+                                streamingPrefixLength = 0
                             )
                         }
                     }
@@ -579,7 +605,8 @@ class SessionDetailViewModel(
                     streamingText = "",
                     streamingReasoning = "",
                     streamingStartedAtMs = null,
-                    firstTokenAtMs = null
+                    firstTokenAtMs = null,
+                    streamingPrefixLength = 0
                 )
             }
         }
@@ -596,6 +623,7 @@ class SessionDetailViewModel(
             streamingReasoning = "",
             streamingStartedAtMs = null,
             firstTokenAtMs = null,
+            streamingPrefixLength = 0,
             agentStartedAtMs = null,
             agentFirstTokenAtMs = null,
             pendingAgentFailureTiming = null

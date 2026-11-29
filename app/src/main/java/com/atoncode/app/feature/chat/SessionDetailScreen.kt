@@ -457,6 +457,12 @@ fun SessionDetailScreen(
                         val msgProvider = uiState.providers.firstOrNull { it.id == msg.providerId }
                         val msgProviderName = msgProvider?.name
                         val isLiveRow = uiState.isStreaming && msg.id == uiState.streamingMessageId
+                        val canContinueMsg = !uiState.isStreaming &&
+                            msg.role == "assistant" &&
+                            (msg.status == MessageStatus.ERROR || msg.status == MessageStatus.STOPPED) &&
+                            msg.content.isNotBlank() &&
+                            !(msg.isError && msg.content == msg.errorMessage) &&
+                            !(msg.status == MessageStatus.STOPPED && msg.content == "Generation stopped.")
                         ChatMessageItem(
                             message = msg,
                             providerDisplayName = msgProviderName ?: providerName,
@@ -466,11 +472,15 @@ fun SessionDetailScreen(
                             liveReasoningText = if (isLiveRow) uiState.streamingReasoning else "",
                             streamingStartedAtMs = if (isLiveRow) uiState.streamingStartedAtMs else null,
                             firstTokenAtMs = if (isLiveRow) uiState.firstTokenAtMs else null,
+                            streamingPrefixChars = if (isLiveRow) uiState.streamingPrefixLength else 0,
                             providerBaseUrl = msgProvider?.baseUrl ?: activeProvider?.baseUrl,
                             errorElapsedSeconds = uiState.failedMessageDurationsSec[msg.id],
                             onCopied = { feedback -> viewModel.postFeedback(feedback) },
                             onRetry = if (msg.isError) {
                                 { viewModel.retryMessage(msg.id) }
+                            } else null,
+                            onContinue = if (canContinueMsg) {
+                                { viewModel.continueMessage(msg.id) }
                             } else null,
                             onRegenerate = if (msg.id == lastAssistantId && !uiState.isStreaming) {
                                 { viewModel.regenerateLastResponse() }

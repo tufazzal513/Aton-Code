@@ -186,6 +186,9 @@ interface ModelDao {
     @Query("DELETE FROM models WHERE providerId = :providerId AND isCustom = 0")
     suspend fun clearDiscoveredForProvider(providerId: String)
 
+    @Query("UPDATE models SET contextWindow = :contextWindow WHERE id = :id")
+    suspend fun updateContextWindow(id: String, contextWindow: Int?)
+
     @Query("DELETE FROM models WHERE id = :id")
     suspend fun deleteById(id: String)
 }
