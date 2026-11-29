@@ -42,13 +42,30 @@ jobs:
           echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      # 5. ডেবাগ APK বিল্ড
+      # 5. ডেবাগ APK বিল্ড (লগ ফাইলে সেভ করবে)
       - name: Assemble Debug APK
-        run: gradle :app:assembleDebug --no-daemon 2>&1
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          echo "=== GRADLE BUILD START ==="
+          gradle :app:assembleDebug --no-daemon --stacktrace --info --console=plain -Dorg.gradle.configuration-cache=false 2>&1 | tee build-logs/build.log
+          BUILD_EXIT_CODE=${PIPESTATUS[0]}
+          echo "=== GRADLE BUILD END (exit code: $BUILD_EXIT_CODE) ==="
+          echo "build_exit_code=$BUILD_EXIT_CODE" >> "$GITHUB_OUTPUT"
 
-      # 6. APK আর্টিফ্যাক্ট হিসেবে আপলোড (সফল হলে)
+      # 6. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ও সফল হলে উভয় ক্ষেত্রেই)
+      - name: Upload build log artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build-logs/build.log
+          retention-days: 30
+
+      # 7. APK আর্টিফ্যাক্ট হিসেবে আপলোড (শুধু সফল হলে)
       - name: Upload Debug APK artifact
-        if: success()
+        if: steps.build.outputs.build_exit_code == '0'
         uses: actions/upload-artifact@v4
         with:
           name: aton-code-debug-apk
