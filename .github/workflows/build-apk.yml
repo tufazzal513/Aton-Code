@@ -44,7 +44,7 @@ jobs:
 
       # 5. ডেবাগ APK বিল্ড (স্ট্যাকট্রেস সহ)
       - name: Assemble Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace --info
+        run: gradle :app:assembleDebug --no-daemon --stacktrace --info 2>&1
 
       # 6. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ডিবাগিংয়ের জন্য)
       - name: Upload build logs on failure
