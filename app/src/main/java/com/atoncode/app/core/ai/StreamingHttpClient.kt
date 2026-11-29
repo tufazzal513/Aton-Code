@@ -48,11 +48,34 @@ class StreamingHttpClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private const val MAX_ERROR_BODY_BYTES = 16 * 1024
 
+        // Long generations (slow / self-hosted / CPU-only servers) can take many minutes.
+        // The default client keeps short timeouts for quick calls (model discovery, tests),
+        // while streaming and chat completions use the relaxed limits below.
+        // A call timeout of 0 means "no overall cap"; the per-read timeout still detects a dead socket.
+        private const val STREAM_READ_TIMEOUT_SECONDS = 600L
+        private const val COMPLETION_CALL_TIMEOUT_SECONDS = 900L
+
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Streaming calls: no overall call timeout (it used to cut every answer at 120 s). */
+    private val streamClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(STREAM_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Non-streaming chat completions can also be slow; give them a generous cap. */
+    private val completionClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .callTimeout(COMPLETION_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(COMPLETION_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
     }
 
@@ -77,12 +100,12 @@ class StreamingHttpClient(
                 .url(url)
                 .post(jsonBody.toRequestBody(JSON_MEDIA))
             headers.forEach { (k, v) -> builder.header(k, v) }
-            executeBounded(builder.build())
+            executeBounded(builder.build(), completionClient)
         }
     }
 
-    private fun executeBounded(request: Request): HttpTextResponse {
-        okHttpClient.newCall(request).execute().use { response ->
+    private fun executeBounded(request: Request, client: OkHttpClient = okHttpClient): HttpTextResponse {
+        client.newCall(request).execute().use { response ->
             val retryAfter = response.header("Retry-After")
             val bodyStr = response.body?.string().orEmpty()
             return HttpTextResponse(
@@ -119,12 +142,14 @@ class StreamingHttpClient(
             .header("Cache-Control", "no-cache")
         headers.forEach { (k, v) -> builder.header(k, v) }
 
-        val call = okHttpClient.newCall(builder.build())
+        val call = streamClient.newCall(builder.build())
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (!call.isCanceled()) {
-                    trySend(StreamLineEvent.Failure(ProviderErrorClassifier.classifyThrowable(e)))
-                }
+                // Always report the failure. When the collector itself was cancelled (user pressed Stop)
+                // the channel is already closed and trySend is a harmless no-op. Previously failures were
+                // dropped whenever call.isCanceled() was true, which also happens for OkHttp's own
+                // timeouts, so the UI only saw a silent "Connection closed unexpectedly".
+                trySend(StreamLineEvent.Failure(ProviderErrorClassifier.classifyThrowable(e)))
                 close()
             }
 
@@ -161,9 +186,8 @@ class StreamingHttpClient(
                         }
                         trySend(StreamLineEvent.Completed)
                     } catch (e: Exception) {
-                        if (!call.isCanceled()) {
-                            trySend(StreamLineEvent.Failure(ProviderErrorClassifier.classifyThrowable(e)))
-                        }
+                        // See onFailure: never swallow mid-stream failures (timeouts, resets, cancels by OkHttp).
+                        trySend(StreamLineEvent.Failure(ProviderErrorClassifier.classifyThrowable(e)))
                     } finally {
                         close()
                     }

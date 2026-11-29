@@ -608,7 +608,7 @@ class ChatRepository(
                 }
 
                 if (!finalized) {
-                    val err = streamError ?: ProviderError(ProviderErrorType.NETWORK_ERROR, "Connection closed unexpectedly.")
+                    val err = streamError ?: ProviderError(ProviderErrorType.NETWORK_ERROR, "Connection closed unexpectedly. The stream ended before the model finished (network/VPN drop, proxy limit or server restart). Text received so far was kept.")
                     val failedKey = currentKey
                     if (failedKey != null) {
                         attemptedKeyIds.add(failedKey.id)

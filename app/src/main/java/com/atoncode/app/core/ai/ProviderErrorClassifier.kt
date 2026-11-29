@@ -104,7 +104,7 @@ object ProviderErrorClassifier {
             else -> ProviderErrorType.NETWORK_ERROR
         }
         val msg = when (type) {
-            ProviderErrorType.TIMEOUT -> "Connection timed out while contacting the provider."
+            ProviderErrorType.TIMEOUT -> "Connection timed out while waiting for the provider (no data received in time). Slow or self-hosted servers may need a smaller prompt."
             ProviderErrorType.DNS_ERROR -> "Could not resolve provider hostname. Check internet connectivity and Base URL."
             ProviderErrorType.SSL_ERROR -> "TLS/SSL certificate validation failed. Ensure a valid HTTPS endpoint."
             ProviderErrorType.MALFORMED_JSON -> "Provider returned malformed JSON that could not be parsed."
