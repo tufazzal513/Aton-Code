@@ -34,8 +34,9 @@ jobs:
       # 4. গ্রেডল 9.3.1 ইনস্টল ও `gradlew` জেনারেট
       - name: Install Gradle and generate wrapper
         run: |
+          set -euo pipefail
           GRADLE_VERSION=9.3.1
-          wget -q "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -O /tmp/gradle.zip
+          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /opt
           echo "GRADLE_HOME=/opt/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
           echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
