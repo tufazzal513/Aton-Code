@@ -42,12 +42,9 @@ jobs:
           echo "/opt/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      # 5. ডেবাগ APK বিল্ড (আউটপুট দেখার জন্য || true সহ)
+      # 5. ডেবাগ APK বিল্ড (স্ট্যাকট্রেস সহ)
       - name: Assemble Debug APK
-        run: |
-          echo "=== GRADLE BUILD START ==="
-          gradle :app:assembleDebug --no-daemon --stacktrace --info --console=plain -Dorg.gradle.configuration-cache=false 2>&1 || true
-          echo "=== GRADLE BUILD END ==="
+        run: gradle :app:assembleDebug --no-daemon --stacktrace --info --console=plain -Dorg.gradle.configuration-cache=false 2>&1
 
       # 6. বিল্ড লগ আর্টিফ্যাক্ট হিসেবে আপলোড (ফেইল হলে ডিবাগিংয়ের জন্য)
       - name: Upload build logs on failure
