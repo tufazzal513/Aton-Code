@@ -52,7 +52,8 @@ fun MarkdownRenderer(
     val atonColors = LocalAtonColors.current
     val uriHandler = LocalUriHandler.current
     val primaryColor = MaterialTheme.colorScheme.primary
-    val codeBg = atonColors.codeSurface
+    val codeBg = Color(0xFF1B2A40)
+    val codeColor = Color(0xFF64B5F6)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -72,6 +73,7 @@ fun MarkdownRenderer(
                         style = style.copy(color = textColor),
                         linkColor = primaryColor,
                         inlineCodeBg = codeBg,
+                        inlineCodeColor = codeColor,
                         onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } }
                     )
                 }
@@ -82,6 +84,7 @@ fun MarkdownRenderer(
                         style = MaterialTheme.typography.bodyMedium.copy(color = textColor),
                         linkColor = primaryColor,
                         inlineCodeBg = codeBg,
+                        inlineCodeColor = codeColor,
                         onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } }
                     )
                 }
@@ -140,16 +143,17 @@ fun MarkdownRenderer(
                                     text = item.marker,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = FontWeight.SemiBold,
-                                        color = primaryColor
+                                        color = if (item.marker == "•") Color(0xFF94A3B8) else primaryColor
                                     ),
-                                    modifier = Modifier.widthIn(min = 20.dp)
+                                    modifier = Modifier.widthIn(min = 18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 MarkdownInlineText(
                                     text = item.text,
                                     style = MaterialTheme.typography.bodyMedium.copy(color = textColor),
                                     linkColor = primaryColor,
-                                    inlineCodeBg = codeBg,
+                                    inlineCodeBg = Color(0xFF1B2A40),
+                                    inlineCodeColor = Color(0xFF64B5F6),
                                     onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -184,11 +188,12 @@ private fun MarkdownInlineText(
     style: TextStyle,
     linkColor: Color,
     inlineCodeBg: Color,
+    inlineCodeColor: Color = Color(0xFF64B5F6),
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(text, linkColor, inlineCodeBg) {
-        buildAnnotatedMarkdownString(text, linkColor, inlineCodeBg)
+    val annotated = remember(text, linkColor, inlineCodeBg, inlineCodeColor) {
+        buildAnnotatedMarkdownString(text, linkColor, inlineCodeBg, inlineCodeColor)
     }
     val hasLinks = remember(annotated) {
         annotated.getStringAnnotations(tag = LINK_TAG, start = 0, end = annotated.length).isNotEmpty()
@@ -296,7 +301,8 @@ private fun MarkdownTable(
 private fun buildAnnotatedMarkdownString(
     text: String,
     linkColor: Color,
-    inlineCodeBg: Color
+    inlineCodeBg: Color,
+    inlineCodeColor: Color = Color(0xFF64B5F6)
 ): AnnotatedString = buildAnnotatedString {
     MarkdownParser.parseInline(text).forEach { span ->
         when (span) {
@@ -325,8 +331,9 @@ private fun buildAnnotatedMarkdownString(
                 pushStyle(
                     SpanStyle(
                         fontFamily = JetBrainsMonoFontFamily,
+                        color = inlineCodeColor,
                         background = inlineCodeBg,
-                        fontSize = 12.sp
+                        fontSize = 12.5.sp
                     )
                 )
                 append(" ${span.text} ")

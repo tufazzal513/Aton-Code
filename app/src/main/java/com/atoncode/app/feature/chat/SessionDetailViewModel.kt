@@ -56,6 +56,7 @@ data class SessionDetailUiState(
     val streamingText: String = "",
     val streamingReasoning: String = "",
     val fallbackNotice: String? = null,
+    val fallbackNotices: List<String> = emptyList(),
     val liveUsage: TokenUsage? = null,
     val pendingAttachments: List<ChatImageAttachment> = emptyList(),
     val attachmentWarning: String? = null,
@@ -82,6 +83,7 @@ private data class StreamingRuntimeState(
     val streamingText: String = "",
     val streamingReasoning: String = "",
     val fallbackNotice: String? = null,
+    val fallbackNotices: List<String> = emptyList(),
     val liveUsage: TokenUsage? = null,
     val pendingAttachments: List<ChatImageAttachment> = emptyList(),
     val attachmentWarning: String? = null,
@@ -497,6 +499,33 @@ class SessionDetailViewModel(
         viewModelScope.launch {
             repository.deleteMessage(sessionId, messageId)
             runtimeState.value = runtimeState.value.copy(snackbarEvent = "Message deleted")
+        }
+    }
+
+    fun renameSession(newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            repository.renameSession(sessionId, clean)
+            runtimeState.value = runtimeState.value.copy(snackbarEvent = "Session renamed")
+        }
+    }
+
+    fun deleteSession(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            repository.deleteSession(sessionId)
+            onDeleted()
+        }
+    }
+
+    fun copyFromProject(sourceFolder: String, whatToCopy: String) {
+        val cleanSource = sourceFolder.trim()
+        if (cleanSource.isBlank()) return
+        val scopeText = whatToCopy.trim().ifBlank { "everything" }
+        viewModelScope.launch {
+            repository.addSessionCopyContextNote(sessionId, cleanSource, scopeText)
+            val prompt = "Copy from another project: $cleanSource\nWhat to copy: $scopeText\nThe agent studies this project (read-only), then rebuilds the features, UI and logic inside the current project, following the current project's structure, naming, theme and dependencies."
+            sendPrompt(prompt)
         }
     }
 

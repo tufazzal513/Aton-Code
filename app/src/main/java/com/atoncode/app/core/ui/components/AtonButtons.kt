@@ -2,12 +2,17 @@ package com.atoncode.app.core.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -163,3 +168,34 @@ fun AtonLogoMark(
         )
     }
 }
+
+@Composable
+fun AtonLogoBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 96.dp
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.secondary
+    Box(
+        modifier = modifier
+            .size(size)
+            .background(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primary.copy(alpha = 0.28f),
+                        Color(0xFF090D16)
+                    )
+                ),
+                shape = CircleShape
+            )
+            .border(
+                border = BorderStroke(2.dp, Brush.linearGradient(listOf(primary, accent))),
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        AtonLogoMark(size = size * 0.54f)
+    }
+}
+
+

@@ -86,9 +86,7 @@ class ApiKeySelectionManager(
             )
         }
 
-        val notice = "Fallback: '${failedKey.label}' hit ${error.type.userTitle}" +
-            (error.httpCode?.let { " (HTTP $it)" } ?: "") +
-            "; switched to '${next.selectedKey.label}' (${next.selectedKey.maskedPreview})."
+        val notice = "${failedKey.label} (${failedKey.maskedPreview}) reached its limit - switched to the next key"
 
         return KeySelectionOutcome(
             selectedKey = next.selectedKey,

@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HourglassTop
@@ -39,11 +41,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.serialization.json.contentOrNull
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
 import com.atoncode.app.core.ui.theme.JetBrainsMonoFontFamily
@@ -113,105 +119,355 @@ fun CodeBlock(
 @Composable
 fun ToolExecutionCard(
     execution: ToolExecutionEntity,
+    onAnswerQuestion: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val atonColors = LocalAtonColors.current
-    val status = runCatching { ToolExecutionStatus.valueOf(execution.status) }
-        .getOrDefault(ToolExecutionStatus.COMPLETED)
+    val isQuestionTool = execution.toolName == "question" || execution.toolName == "ask_question"
+    val isCompleted = execution.status == ToolExecutionStatus.COMPLETED.name || execution.resultText.isNotBlank()
 
-    val (statusColor, statusIcon) = when (status) {
-        ToolExecutionStatus.COMPLETED -> atonColors.success to Icons.Rounded.CheckCircle
-        ToolExecutionStatus.FAILED, ToolExecutionStatus.DENIED -> MaterialTheme.colorScheme.error to Icons.Rounded.ErrorOutline
-        ToolExecutionStatus.WAITING_APPROVAL -> atonColors.warning to Icons.Rounded.Security
-        else -> MaterialTheme.colorScheme.primary to Icons.Rounded.HourglassTop
+    // If it's a question tool waiting for user response, render the Interactive Question Card (Screenshot 51)
+    if (isQuestionTool && !isCompleted && onAnswerQuestion != null) {
+        val (prompt, options) = remember(execution.argumentsJson) {
+            parseQuestionArguments(execution.argumentsJson)
+        }
+        QuestionCard(
+            prompt = prompt,
+            options = options,
+            onSelectOption = { chosen -> onAnswerQuestion(chosen) },
+            onSubmitCustomAnswer = { custom -> onAnswerQuestion(custom) },
+            onSkip = { onAnswerQuestion("Skip") },
+            modifier = modifier
+        )
+        return
     }
 
-    val headerLabel = execution.summary.ifBlank { execution.toolName }
+    val isSuccess = execution.status == ToolExecutionStatus.COMPLETED.name ||
+        (execution.status != ToolExecutionStatus.FAILED.name && execution.errorMessage.isNullOrBlank())
+
+    val statusIcon = if (isSuccess) Icons.Rounded.Check else Icons.Rounded.Close
+    val statusTint = if (isSuccess) Color(0xFF4CAF50) else Color(0xFFEF5350)
+
+    val displayToolName = remember(execution.toolName) {
+        formatToolDisplayName(execution.toolName)
+    }
+
+    val targetOrSummary = remember(execution.targetPath, execution.summary) {
+        when {
+            !execution.targetPath.isNullOrBlank() -> execution.targetPath
+            execution.summary.isNotBlank() && execution.summary != execution.toolName -> execution.summary
+            else -> ""
+        }
+    }
+
+    val formattedArgs = remember(execution.argumentsJson) {
+        prettyPrintJsonOrRaw(execution.argumentsJson)
+    }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { expanded = !expanded }
             .testTag("tool_execution_card_${execution.id}"),
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, atonColors.subtleBorder)
+        shape = RoundedCornerShape(8.dp),
+        color = Color(0xFF0F1523),
+        border = BorderStroke(1.dp, Color(0xFF1E293B))
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = headerLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!execution.targetPath.isNullOrBlank() || execution.durationMs != null) {
-                        Text(
-                            text = buildString {
-                                append(execution.toolName)
-                                execution.targetPath?.let { append(" · $it") }
-                                execution.durationMs?.let { append(" · ${it}ms") }
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
                     imageVector = statusIcon,
-                    contentDescription = status.label,
-                    tint = statusColor,
+                    contentDescription = null,
+                    tint = statusTint,
                     modifier = Modifier.size(15.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = status.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor
+                    text = displayToolName,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFF38BDF8)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                if (targetOrSummary.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = targetOrSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF94A3B8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                     contentDescription = if (expanded) "Collapse" else "Expand",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    tint = Color(0xFF94A3B8),
+                    modifier = Modifier.size(18.dp)
                 )
             }
+
             AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (execution.argumentsJson.isNotBlank()) {
+                Column(
+                    modifier = Modifier.padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (formattedArgs.isNotBlank() && formattedArgs != "{}") {
                         Text(
-                            text = "Arguments: ${execution.argumentsJson}",
+                            text = "input",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = Color(0xFF64748B)
                         )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF070B12),
+                            border = BorderStroke(1.dp, Color(0xFF161E2E)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = formattedArgs,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            )
+                        }
                     }
+
+                    if (execution.resultText.isNotBlank()) {
+                        Text(
+                            text = "output",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF64748B)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF070B12),
+                            border = BorderStroke(1.dp, Color(0xFF161E2E)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = execution.resultText,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            )
+                        }
+                    }
+
                     if (!execution.errorMessage.isNullOrBlank()) {
                         Text(
-                            text = "Error: ${execution.errorMessage}",
+                            text = "error",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = Color(0xFFEF5350)
                         )
-                    }
-                    if (execution.resultText.isNotBlank()) {
-                        CodeBlock(code = execution.resultText, language = "output")
+                        Text(
+                            text = execution.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFEF5350),
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * Interactive Question Card matching Screenshot 51:
+ * Question prompt, selectable option pills, custom write-in field with Send button, and Skip button.
+ */
+@Composable
+fun QuestionCard(
+    prompt: String,
+    options: List<String>,
+    onSelectOption: (String) -> Unit,
+    onSubmitCustomAnswer: (String) -> Unit,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var customAnswer by remember { mutableStateOf("") }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("interactive_question_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF131D2E),
+        border = BorderStroke(1.dp, Color(0xFF1E2D44))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = prompt,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color.White
+            )
+
+            // Selectable option pills
+            options.forEach { option ->
+                Surface(
+                    onClick = { onSelectOption(option) },
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF1A263D),
+                    border = BorderStroke(1.dp, Color(0xFF2B3A54)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("question_option_${option.take(15).lowercase().replace(" ", "_")}")
+                ) {
+                    Text(
+                        text = option,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFE2E8F0),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp, horizontal = 16.dp)
+                    )
+                }
+            }
+
+            // Custom write-in row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF0F1726),
+                    border = BorderStroke(1.dp, Color(0xFF283854)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = customAnswer,
+                        onValueChange = { customAnswer = it },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("question_custom_input"),
+                        decorationBox = { innerTextField ->
+                            if (customAnswer.isEmpty()) {
+                                Text(
+                                    text = "Your answer…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                            innerTextField()
+                        }
+                    )
+                }
+
+                androidx.compose.material3.Button(
+                    onClick = {
+                        if (customAnswer.isNotBlank()) {
+                            onSubmitCustomAnswer(customAnswer.trim())
+                            customAnswer = ""
+                        }
+                    },
+                    enabled = customAnswer.isNotBlank(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF1D72F2),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .height(44.dp)
+                        .testTag("question_send_button")
+                ) {
+                    Text("Send", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+
+            // Skip button
+            TextButton(
+                onClick = onSkip,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .testTag("question_skip_button")
+            ) {
+                Text(
+                    text = "Skip",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFF38BDF8)
+                )
+            }
+        }
+    }
+}
+
+fun formatToolDisplayName(toolName: String): String = when (toolName.lowercase()) {
+    "read_file" -> "read"
+    "read_file_range" -> "read_range"
+    "write_file" -> "write"
+    "create_file" -> "create"
+    "replace_text" -> "replace"
+    "insert_text" -> "insert"
+    "delete_file" -> "delete"
+    "list_directory" -> "list_dir"
+    "list_project_files" -> "list_files"
+    "search_project_files" -> "search"
+    "find_text_in_files" -> "find"
+    "terminal_run_command" -> "shell"
+    else -> toolName
+}
+
+private fun prettyPrintJsonOrRaw(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    return runCatching {
+        val element = kotlinx.serialization.json.Json.parseToJsonElement(trimmed)
+        val pretty = kotlinx.serialization.json.Json { prettyPrint = true }
+        pretty.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), element)
+    }.getOrDefault(trimmed)
+}
+
+private fun parseQuestionArguments(raw: String): Pair<String, List<String>> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "Question" to emptyList()
+    return runCatching {
+        val json = kotlinx.serialization.json.Json.parseToJsonElement(trimmed) as? kotlinx.serialization.json.JsonObject
+            ?: return@runCatching "Question" to emptyList()
+        val question = (json["question"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            ?: (json["prompt"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            ?: (json["header"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            ?: "Please choose an option:"
+        val optionsList = mutableListOf<String>()
+        val opts = json["options"] as? kotlinx.serialization.json.JsonArray
+        opts?.forEach { opt ->
+            when (opt) {
+                is kotlinx.serialization.json.JsonPrimitive -> opt.contentOrNull?.let { optionsList.add(it) }
+                is kotlinx.serialization.json.JsonObject -> {
+                    val label = (opt["label"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                        ?: (opt["text"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    label?.let { optionsList.add(it) }
+                }
+                else -> {}
+            }
+        }
+        question to optionsList
+    }.getOrDefault("Question" to emptyList())
 }
 
 @Composable

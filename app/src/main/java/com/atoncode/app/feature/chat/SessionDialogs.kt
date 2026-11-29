@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
@@ -50,6 +53,7 @@ import com.atoncode.app.domain.model.ContextStrategy
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentModePickerDialog(
     currentMode: AgentMode,
@@ -57,66 +61,159 @@ fun AgentModePickerDialog(
     onDismiss: () -> Unit
 ) {
     var agentSearch by remember { mutableStateOf("") }
-    val filteredModes = AgentMode.entries.filter {
+    val modes = listOf(
+        AgentMode.BUILD to ("Build" to "Full access agent for development work"),
+        AgentMode.PLAN to ("Plan" to "Read-only agent for exploring the codebase and planning")
+    )
+    val filtered = modes.filter { (_, textPair) ->
         agentSearch.isBlank() ||
-            it.label.contains(agentSearch, ignoreCase = true) ||
-            it.description.contains(agentSearch, ignoreCase = true)
+            textPair.first.contains(agentSearch, ignoreCase = true) ||
+            textPair.second.contains(agentSearch, ignoreCase = true)
     }
-    AlertDialog(
+
+    androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Select Agent Mode") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = agentSearch,
-                    onValueChange = { agentSearch = it },
-                    placeholder = { Text("Filter agents…") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                filteredModes.forEach { mode ->
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Choose agent",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            OutlinedTextField(
+                value = agentSearch,
+                onValueChange = { agentSearch = it },
+                placeholder = { Text("Search…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                singleLine = true,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("choose_agent_search_input")
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                filtered.forEach { (mode, pair) ->
+                    val (title, subtitle) = pair
                     val selected = mode == currentMode
-                    Surface(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 onSelectMode(mode)
                                 onDismiss()
-                            },
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else LocalAtonColors.current.subtleBorder
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (mode == AgentMode.PLAN) Icons.Rounded.Description else Icons.Rounded.Code,
-                                contentDescription = null,
-                                tint = if (mode == AgentMode.PLAN) LocalAtonColors.current.planAccent else MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.padding(start = 10.dp))
-                            Column {
-                                Text(mode.label, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    mode.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
-                        }
+                            .padding(vertical = 12.dp, horizontal = 6.dp)
+                            .testTag("choose_agent_${mode.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun CopyFromProjectChatDialog(
+    initialSourceFolder: String = "",
+    onDismiss: () -> Unit,
+    onStart: (sourceFolder: String, whatToCopy: String) -> Unit
+) {
+    var sourceFolder by remember { mutableStateOf(initialSourceFolder) }
+    var whatToCopy by remember { mutableStateOf("") }
+
+    val sourcePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val docId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            sourceFolder = if (!docId.isNullOrBlank()) {
+                if (docId.startsWith("primary:")) "/storage/emulated/0/${docId.removePrefix("primary:")}" else docId
+            } else {
+                uri.lastPathSegment?.substringAfterLast(':')?.let { "/storage/emulated/0/$it" } ?: uri.toString()
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Copy from another project",
+                style = MaterialTheme.typography.headlineSmall
+            )
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = { sourcePicker.launch(null) },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Choose source project")
+                }
+
+                OutlinedTextField(
+                    value = sourceFolder,
+                    onValueChange = { sourceFolder = it },
+                    label = { Text("Source project folder") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = whatToCopy,
+                    onValueChange = { whatToCopy = it },
+                    label = { Text("What to copy (empty = everything)") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "The agent studies this project (read-only), then rebuilds the features, UI and logic inside the current project, following the current project's structure, naming, theme and dependencies.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onStart(sourceFolder.trim(), whatToCopy.trim()) },
+                enabled = sourceFolder.isNotBlank()
+            ) {
+                Text("Start", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            }
+        }
     )
 }
+
 
 @Composable
 fun ProviderModelPickerDialog(

@@ -1,11 +1,7 @@
 package com.atoncode.app.feature.chat
 
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,27 +14,26 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,62 +41,53 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.atoncode.app.core.ai.ChatImageAttachment
 import com.atoncode.app.core.ai.ImageSupportAssessment
 import com.atoncode.app.core.database.CustomCommandEntity
-import com.atoncode.app.core.ui.components.ModelSelector
 import com.atoncode.app.core.ui.theme.LocalAtonColors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Composable
 fun ChatComposer(
     inputText: String,
     onInputChange: (String) -> Unit,
-    providerName: String,
-    modelId: String,
     isStreaming: Boolean,
     pendingAttachments: List<ChatImageAttachment>,
     imageSupport: ImageSupportAssessment,
     attachmentWarning: String?,
     fallbackNotice: String?,
-    contextLabel: String?,
-    tokenUsageLine: String?,
     commands: List<CustomCommandEntity>,
     onPickImage: () -> Unit,
+    onOpenCopyFromProject: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentWarning: () -> Unit,
     onDismissFallbackNotice: () -> Unit,
-    onOpenModelPicker: () -> Unit,
-    onOpenContextSettings: () -> Unit,
-    onOpenProviders: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val atonColors = LocalAtonColors.current
     val canSend = !isStreaming && (inputText.isNotBlank() || pendingAttachments.isNotEmpty())
+    var showAddMenu by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.background,
-        tonalElevation = 2.dp
+        tonalElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
-            // Fallback banner
+            // Fallback notice banner
             fallbackNotice?.let { notice ->
                 NoticeBanner(
                     text = notice,
@@ -125,35 +111,46 @@ fun ChatComposer(
                 )
             }
 
-            // Selected image attachments preview strip
+            // Attached image chips above input (Screenshots 45 & 47)
             if (pendingAttachments.isNotEmpty()) {
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, atonColors.subtleBorder),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(bottom = 8.dp)
+                        .testTag("attached_images_pill")
                 ) {
-                    pendingAttachments.forEach { att ->
-                        AttachmentPreviewChip(
-                            attachment = att,
-                            onRemove = { onRemoveAttachment(att.id) }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(16.dp)
                         )
+                        Text(
+                            text = "${pendingAttachments.size} image${if (pendingAttachments.size > 1) "s" else ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        IconButton(
+                            onClick = { pendingAttachments.forEach { onRemoveAttachment(it.id) } },
+                            modifier = Modifier.size(18.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove attached images",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
-            }
-
-            if (!tokenUsageLine.isNullOrBlank()) {
-                Text(
-                    text = tokenUsageLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .testTag("session_token_usage_text")
-                )
             }
 
             // Slash command popup & active command preview
@@ -166,12 +163,12 @@ fun ChatComposer(
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
                             .testTag("active_slash_command_preview"),
-                        shape = MaterialTheme.shapes.small,
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -199,7 +196,7 @@ fun ChatComposer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp),
-                            shape = MaterialTheme.shapes.medium,
+                            shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, atonColors.subtleBorder)
                         ) {
@@ -209,7 +206,7 @@ fun ChatComposer(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable { onInputChange("${cmd.name} ") }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
                                             .testTag("slash_command_option_${cmd.name.removePrefix("/")}"),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -236,139 +233,141 @@ fun ChatComposer(
                 }
             }
 
-            // Active Provider / Model / Context controls row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Rounded Composer Pill (Screenshots 6, 44, 45, 47, 48, 56)
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat_composer_bar")
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ModelSelector(
-                        providerName = providerName,
-                        modelId = modelId,
-                        onClick = onOpenModelPicker
-                    )
-                    if (!contextLabel.isNullOrBlank()) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, atonColors.subtleBorder),
+                    Box {
+                        IconButton(
+                            onClick = { showAddMenu = true },
                             modifier = Modifier
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable(onClick = onOpenContextSettings)
-                                .testTag("context_strategy_chip")
+                                .size(40.dp)
+                                .testTag("chat_composer_add_button")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Add attachment or project context",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showAddMenu,
+                            onDismissRequest = { showAddMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Attach image") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Image,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showAddMenu = false
+                                    onPickImage()
+                                },
+                                modifier = Modifier.testTag("chat_attach_image_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Copy from another project…") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showAddMenu = false
+                                    onOpenCopyFromProject()
+                                },
+                                modifier = Modifier.testTag("chat_copy_from_project_button")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (inputText.isEmpty()) {
+                            Text(
+                                text = "Type a message...",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            )
+                        }
+                        BasicTextField(
+                            value = inputText,
+                            onValueChange = onInputChange,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            maxLines = 5,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_prompt_input")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    if (isStreaming) {
+                        // Light-red / salmon stop button (Screenshot 48)
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFFFB4AB),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onStop)
+                                .testTag("chat_stop_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.Rounded.Tune,
-                                    contentDescription = "Context settings",
-                                    modifier = Modifier.size(13.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = contextLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = "Stop generation",
+                                    tint = Color(0xFF690005),
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
-                    }
-                }
-                TextButton(onClick = onOpenProviders) {
-                    Icon(
-                        Icons.Rounded.Settings,
-                        contentDescription = "Configure providers",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Providers", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Input & Actions Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = if (imageSupport.isSupported) {
-                        MaterialTheme.colorScheme.surfaceVariant
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    },
-                    border = BorderStroke(1.dp, atonColors.subtleBorder),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(MaterialTheme.shapes.medium)
-                        .clickable(enabled = !isStreaming) { onPickImage() }
-                        .testTag("chat_attach_image_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.AddPhotoAlternate,
-                            contentDescription = if (imageSupport.isSupported) "Attach image" else "Image attachment info",
-                            tint = if (imageSupport.isSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = onInputChange,
-                    placeholder = { Text("Ask ATON CODE or type / for commands…") },
-                    maxLines = 6,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_prompt_input")
-                )
-
-                if (isStreaming) {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable(onClick = onStop)
-                            .testTag("chat_stop_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "Stop generation",
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                } else {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable(enabled = canSend, onClick = onSend)
-                            .testTag("chat_send_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send prompt",
-                                tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        // Blue circular send button (Screenshots 6, 44, 45, 47, 56)
+                        Surface(
+                            shape = CircleShape,
+                            color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = canSend, onClick = onSend)
+                                .testTag("chat_send_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send prompt",
+                                    tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -381,13 +380,13 @@ fun ChatComposer(
 private fun NoticeBanner(
     text: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color,
+    containerColor: Color,
+    contentColor: Color,
     onDismiss: () -> Unit,
     testTag: String
 ) {
     Surface(
-        shape = MaterialTheme.shapes.small,
+        shape = RoundedCornerShape(10.dp),
         color = containerColor,
         modifier = Modifier
             .fillMaxWidth()
@@ -395,11 +394,11 @@ private fun NoticeBanner(
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
@@ -408,94 +407,13 @@ private fun NoticeBanner(
             )
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(32.dp)
+                modifier = Modifier.size(24.dp)
             ) {
                 Icon(
                     Icons.Rounded.Close,
                     contentDescription = "Dismiss notice",
                     tint = contentColor,
                     modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AttachmentPreviewChip(
-    attachment: ChatImageAttachment,
-    onRemove: () -> Unit
-) {
-    val context = LocalContext.current
-    var thumbnail by remember(attachment.id) { mutableStateOf<ImageBitmap?>(null) }
-
-    LaunchedEffect(attachment.localUriString) {
-        val uriStr = attachment.localUriString ?: return@LaunchedEffect
-        thumbnail = withContext(Dispatchers.IO) {
-            runCatching {
-                val uri = Uri.parse(uriStr)
-                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
-                }
-            }.getOrNull()
-        }
-    }
-
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, LocalAtonColors.current.subtleBorder),
-        modifier = Modifier.testTag("attachment_preview_${attachment.id}")
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (thumbnail != null) {
-                Image(
-                    bitmap = thumbnail!!,
-                    contentDescription = attachment.displayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(MaterialTheme.shapes.extraSmall)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Image,
-                    contentDescription = attachment.displayName,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Column {
-                Text(
-                    text = attachment.displayName,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val kb = (attachment.sizeBytes / 1024L).coerceAtLeast(1L)
-                Text(
-                    text = "${kb} KB",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier
-                    .size(28.dp)
-                    .testTag("remove_attachment_${attachment.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Remove image",
-                    modifier = Modifier.size(16.dp)
                 )
             }
         }
