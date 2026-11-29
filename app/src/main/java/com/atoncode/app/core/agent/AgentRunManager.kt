@@ -110,8 +110,10 @@ class AgentRunManager(
         permissionMode: PermissionMode = PermissionMode.ASK_EVERY_TIME,
         maxIterations: Int = 15,
         autoFallbackEnabled: Boolean = true,
-        maxHistoryMessages: Int = 24,
+        maxHistoryMessages: Int = 12,
         contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f,
         visibleUserMessage: String? = null,
         resolvedCommand: ResolvedCommandContext? = null
     ) {
@@ -141,6 +143,8 @@ class AgentRunManager(
                 autoFallbackEnabled = autoFallbackEnabled,
                 maxHistoryMessages = maxHistoryMessages,
                 contextStrategy = contextStrategy,
+                maxOutputTokens = maxOutputTokens,
+                temperature = temperature,
                 resolvedCommand = resolvedCommand
             )
         }
@@ -154,7 +158,9 @@ class AgentRunManager(
         maxIterations: Int,
         autoFallbackEnabled: Boolean,
         maxHistoryMessages: Int,
-        contextStrategy: ContextStrategy
+        contextStrategy: ContextStrategy,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ) {
         if (activeJobs[sessionId]?.isActive == true) return
         val job = scope.launch {
@@ -188,6 +194,8 @@ class AgentRunManager(
                 autoFallbackEnabled = autoFallbackEnabled,
                 maxHistoryMessages = maxHistoryMessages,
                 contextStrategy = contextStrategy,
+                maxOutputTokens = maxOutputTokens,
+                temperature = temperature,
                 forcedMode = AgentMode.BUILD
             )
         }
@@ -255,6 +263,8 @@ class AgentRunManager(
         autoFallbackEnabled: Boolean,
         maxHistoryMessages: Int,
         contextStrategy: ContextStrategy,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f,
         forcedMode: AgentMode? = null,
         resolvedCommand: ResolvedCommandContext? = null
     ) {
@@ -311,6 +321,8 @@ class AgentRunManager(
             maxIterations = maxIterations.coerceIn(1, 50),
             autoFallbackEnabled = autoFallbackEnabled,
             maxHistoryMessages = maxHistoryMessages,
+            maxOutputTokens = maxOutputTokens,
+            temperature = temperature,
             activeSkills = activeSkills,
             resolvedCommand = resolvedCommand,
             dynamicTools = dynamicTools

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
@@ -46,6 +47,7 @@ import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.ui.theme.LocalAtonColors
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -263,21 +265,30 @@ fun ProviderModelPickerDialog(
 fun ChatContextDialog(
     currentStrategy: ContextStrategy,
     currentLimit: Int,
+    currentMaxOutputTokens: Int = 1024,
+    currentTemperature: Float = 0.2f,
     knownContextWindow: Int?,
     totalMessages: Int,
     isSummarizing: Boolean,
     onSetStrategy: (ContextStrategy) -> Unit,
     onSetLimit: (Int) -> Unit,
+    onSetMaxOutputTokens: (Int) -> Unit = {},
+    onSetTemperature: (Float) -> Unit = {},
     onSummarizeOlder: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var sliderVal by remember(currentLimit) { mutableFloatStateOf(currentLimit.toFloat()) }
+    var tempVal by remember(currentTemperature) { mutableFloatStateOf(currentTemperature.coerceIn(0.0f, 1.5f)) }
+    var maxTokensVal by remember(currentMaxOutputTokens) { mutableFloatStateOf(currentMaxOutputTokens.coerceIn(0, 8192).toFloat()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Conversation Context") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = if (knownContextWindow != null) {
                         "Model context window: $knownContextWindow tokens · History: $totalMessages messages"
@@ -323,6 +334,55 @@ fun ChatContextDialog(
                         onValueChange = { sliderVal = it },
                         onValueChangeFinished = { onSetLimit(sliderVal.roundToInt()) },
                         valueRange = 4f..60f
+                    )
+                }
+
+                Column {
+                    Text(
+                        text = "Temperature (OpenAI-compatible): ${String.format(Locale.US, "%.2f", tempVal)}",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Slider(
+                        value = tempVal,
+                        onValueChange = { raw ->
+                            tempVal = ((raw / 0.05f).roundToInt() * 0.05f).coerceIn(0.0f, 1.5f)
+                        },
+                        onValueChangeFinished = {
+                            onSetTemperature(tempVal.coerceIn(0.0f, 1.5f))
+                        },
+                        valueRange = 0.0f..1.5f,
+                        steps = 29,
+                        modifier = Modifier.testTag("context_temperature_slider")
+                    )
+                }
+
+                Column {
+                    val snappedTokens = ((maxTokensVal / 128f).roundToInt() * 128).coerceIn(0, 8192)
+                    Text(
+                        text = if (snappedTokens == 0) {
+                            "Max output tokens: Server default (0)"
+                        } else {
+                            "Max output tokens: $snappedTokens"
+                        },
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Slider(
+                        value = maxTokensVal,
+                        onValueChange = { raw ->
+                            maxTokensVal = ((raw / 128f).roundToInt() * 128).coerceIn(0, 8192).toFloat()
+                        },
+                        onValueChangeFinished = {
+                            val snapped = ((maxTokensVal / 128f).roundToInt() * 128).coerceIn(0, 8192)
+                            onSetMaxOutputTokens(snapped)
+                        },
+                        valueRange = 0f..8192f,
+                        steps = 63,
+                        modifier = Modifier.testTag("context_max_tokens_slider")
+                    )
+                    Text(
+                        text = "Applies to OpenAI-compatible providers. Set 0 for server default.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 

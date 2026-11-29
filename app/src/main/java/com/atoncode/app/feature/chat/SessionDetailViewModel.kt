@@ -61,13 +61,18 @@ data class SessionDetailUiState(
     val attachmentWarning: String? = null,
     val imageSupport: ImageSupportAssessment = ImageSupportAssessment(false, "Checking model capabilities…"),
     val contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
-    val contextLimit: Int = 24,
+    val contextLimit: Int = 12,
+    val maxOutputTokens: Int = 1024,
+    val temperature: Float = 0.2f,
     val knownContextWindow: Int? = null,
     val activeContextNotice: String? = null,
     val isSummarizing: Boolean = false,
     val snackbarEvent: String? = null,
     val backgroundNotificationsEnabled: Boolean = true,
-    val backgroundWorkEnabled: Boolean = true
+    val backgroundWorkEnabled: Boolean = true,
+    val streamingStartedAtMs: Long? = null,
+    val firstTokenAtMs: Long? = null,
+    val failedMessageDurationsSec: Map<String, Long> = emptyMap()
 )
 
 private data class StreamingRuntimeState(
@@ -81,7 +86,13 @@ private data class StreamingRuntimeState(
     val attachmentWarning: String? = null,
     val activeContextNotice: String? = null,
     val isSummarizing: Boolean = false,
-    val snackbarEvent: String? = null
+    val snackbarEvent: String? = null,
+    val streamingStartedAtMs: Long? = null,
+    val firstTokenAtMs: Long? = null,
+    val agentStartedAtMs: Long? = null,
+    val agentFirstTokenAtMs: Long? = null,
+    val pendingAgentFailureTiming: Pair<Long, Long>? = null,
+    val failedMessageDurationsSec: Map<String, Long> = emptyMap()
 )
 
 class SessionDetailViewModel(
@@ -118,6 +129,8 @@ class SessionDetailViewModel(
             commands = commands.filter { it.isEnabled },
             contextStrategy = prefs.contextStrategy,
             contextLimit = prefs.contextCompactionLimit,
+            maxOutputTokens = prefs.maxOutputTokens,
+            temperature = prefs.temperature,
             permissionMode = prefs.permissionMode,
             backgroundWorkEnabled = prefs.backgroundWorkEnabled,
             backgroundNotificationsEnabled = prefs.backgroundNotificationsEnabled
@@ -129,6 +142,62 @@ class SessionDetailViewModel(
         repository.agentRunManager.streamingPreviewBySession
     ) { states, previews ->
         (states[sessionId] ?: AgentState()) to previews[sessionId]
+    }
+
+    init {
+        viewModelScope.launch {
+            var wasAgentRunning = false
+            combine(agentRuntimeBundle, repository.observeMessages(sessionId)) { agentPair, messages ->
+                Triple(agentPair.first, agentPair.second, messages)
+            }.collect { (agentState, preview, messages) ->
+                val now = System.currentTimeMillis()
+                val prev = runtimeState.value
+                var updated = prev
+
+                if (agentState.isRunning && !wasAgentRunning) {
+                    updated = updated.copy(
+                        agentStartedAtMs = updated.agentStartedAtMs ?: now,
+                        agentFirstTokenAtMs = if (!preview?.second.isNullOrEmpty()) now else null,
+                        pendingAgentFailureTiming = null
+                    )
+                } else if (agentState.isRunning) {
+                    val previewText = preview?.second.orEmpty()
+                    if (previewText.isNotEmpty() && updated.agentFirstTokenAtMs == null) {
+                        updated = updated.copy(agentFirstTokenAtMs = now)
+                    } else if (previewText.isEmpty() && updated.agentFirstTokenAtMs != null) {
+                        updated = updated.copy(agentFirstTokenAtMs = null)
+                    }
+                } else if (!agentState.isRunning && wasAgentRunning) {
+                    val startedAt = updated.agentStartedAtMs
+                    val failureTiming = if (agentState.phase == com.atoncode.app.core.agent.AgentPhase.FAILED && startedAt != null) {
+                        startedAt to now
+                    } else null
+                    updated = updated.copy(
+                        agentStartedAtMs = null,
+                        agentFirstTokenAtMs = null,
+                        pendingAgentFailureTiming = failureTiming
+                    )
+                }
+                wasAgentRunning = agentState.isRunning
+
+                val pendingFailure = updated.pendingAgentFailureTiming
+                if (pendingFailure != null) {
+                    val (startMs, endMs) = pendingFailure
+                    val errMsg = messages.lastOrNull { it.isError && it.createdAt >= startMs - 2000L }
+                    if (errMsg != null) {
+                        val elapsedSec = ((endMs - startMs).coerceAtLeast(0L)) / 1000L
+                        updated = updated.copy(
+                            failedMessageDurationsSec = updated.failedMessageDurationsSec + (errMsg.id to elapsedSec),
+                            pendingAgentFailureTiming = null
+                        )
+                    }
+                }
+
+                if (updated != prev) {
+                    runtimeState.value = updated
+                }
+            }
+        }
     }
 
     val uiState: StateFlow<SessionDetailUiState> = combine(
@@ -159,6 +228,8 @@ class SessionDetailViewModel(
         val effectiveStreaming = stream.isStreaming || agentState.isRunning
         val effectiveStreamingMsgId = stream.streamingMessageId ?: agentStreamPreview?.first
         val effectiveStreamingText = if (stream.isStreaming) stream.streamingText else agentStreamPreview?.second.orEmpty()
+        val effectiveStartedAtMs = if (stream.isStreaming) stream.streamingStartedAtMs else stream.agentStartedAtMs
+        val effectiveFirstTokenAtMs = if (stream.isStreaming) stream.firstTokenAtMs else stream.agentFirstTokenAtMs
 
         SessionDetailUiState(
             session = session,
@@ -183,12 +254,17 @@ class SessionDetailViewModel(
             imageSupport = imageSupport,
             contextStrategy = cfg.contextStrategy,
             contextLimit = cfg.contextLimit,
+            maxOutputTokens = cfg.maxOutputTokens,
+            temperature = cfg.temperature,
             knownContextWindow = modelEntity?.contextWindow,
             activeContextNotice = stream.activeContextNotice,
             isSummarizing = stream.isSummarizing,
             snackbarEvent = stream.snackbarEvent,
             backgroundNotificationsEnabled = cfg.backgroundNotificationsEnabled,
-            backgroundWorkEnabled = cfg.backgroundWorkEnabled
+            backgroundWorkEnabled = cfg.backgroundWorkEnabled,
+            streamingStartedAtMs = effectiveStartedAtMs,
+            firstTokenAtMs = effectiveFirstTokenAtMs,
+            failedMessageDurationsSec = stream.failedMessageDurationsSec
         )
     }.stateIn(
         scope = viewModelScope,
@@ -211,6 +287,8 @@ class SessionDetailViewModel(
         val commands: List<CustomCommandEntity>,
         val contextStrategy: ContextStrategy,
         val contextLimit: Int,
+        val maxOutputTokens: Int,
+        val temperature: Float,
         val permissionMode: PermissionMode,
         val backgroundWorkEnabled: Boolean,
         val backgroundNotificationsEnabled: Boolean
@@ -249,7 +327,10 @@ class SessionDetailViewModel(
                 is CustomCommandDispatch.ExecuteCommand -> {
                     runtimeState.value = runtimeState.value.copy(
                         pendingAttachments = emptyList(),
-                        attachmentWarning = null
+                        attachmentWarning = null,
+                        agentStartedAtMs = System.currentTimeMillis(),
+                        agentFirstTokenAtMs = null,
+                        pendingAgentFailureTiming = null
                     )
                     val prefs = preferencesRepository.preferencesFlow.first()
                     repository.agentRunManager.startAgentPrompt(
@@ -261,6 +342,8 @@ class SessionDetailViewModel(
                         autoFallbackEnabled = prefs.autoKeyFallback,
                         maxHistoryMessages = prefs.contextCompactionLimit,
                         contextStrategy = prefs.contextStrategy,
+                        maxOutputTokens = prefs.maxOutputTokens,
+                        temperature = prefs.temperature,
                         visibleUserMessage = dispatch.context.rawUserMessage,
                         resolvedCommand = dispatch.context
                     )
@@ -269,7 +352,10 @@ class SessionDetailViewModel(
                     runtimeState.value = runtimeState.value.copy(
                         pendingAttachments = emptyList(),
                         attachmentWarning = null,
-                        snackbarEvent = dispatch.infoNotice
+                        snackbarEvent = dispatch.infoNotice,
+                        agentStartedAtMs = System.currentTimeMillis(),
+                        agentFirstTokenAtMs = null,
+                        pendingAgentFailureTiming = null
                     )
                     val prefs = preferencesRepository.preferencesFlow.first()
                     repository.agentRunManager.startAgentPrompt(
@@ -280,7 +366,9 @@ class SessionDetailViewModel(
                         maxIterations = prefs.maxAgentIterations,
                         autoFallbackEnabled = prefs.autoKeyFallback,
                         maxHistoryMessages = prefs.contextCompactionLimit,
-                        contextStrategy = prefs.contextStrategy
+                        contextStrategy = prefs.contextStrategy,
+                        maxOutputTokens = prefs.maxOutputTokens,
+                        temperature = prefs.temperature
                     )
                 }
             }
@@ -290,6 +378,11 @@ class SessionDetailViewModel(
     fun approvePlanAndExecute(planTask: AgentTaskEntity) {
         if (uiState.value.isStreaming) return
         viewModelScope.launch {
+            runtimeState.value = runtimeState.value.copy(
+                agentStartedAtMs = System.currentTimeMillis(),
+                agentFirstTokenAtMs = null,
+                pendingAgentFailureTiming = null
+            )
             val prefs = preferencesRepository.preferencesFlow.first()
             repository.agentRunManager.approvePlanAndExecuteBuild(
                 sessionId = sessionId,
@@ -298,7 +391,9 @@ class SessionDetailViewModel(
                 maxIterations = prefs.maxAgentIterations,
                 autoFallbackEnabled = prefs.autoKeyFallback,
                 maxHistoryMessages = prefs.contextCompactionLimit,
-                contextStrategy = prefs.contextStrategy
+                contextStrategy = prefs.contextStrategy,
+                maxOutputTokens = prefs.maxOutputTokens,
+                temperature = prefs.temperature
             )
         }
     }
@@ -355,7 +450,9 @@ class SessionDetailViewModel(
                 sessionId = sessionId,
                 autoFallbackEnabled = prefs.autoFallback,
                 maxHistoryMessages = prefs.contextLimit,
-                contextStrategy = prefs.contextStrategy
+                contextStrategy = prefs.contextStrategy,
+                maxOutputTokens = prefs.maxOutputTokens,
+                temperature = prefs.temperature
             )
         }
     }
@@ -368,7 +465,9 @@ class SessionDetailViewModel(
                 failedMessageId = failedMessageId,
                 autoFallbackEnabled = prefs.autoFallback,
                 maxHistoryMessages = prefs.contextLimit,
-                contextStrategy = prefs.contextStrategy
+                contextStrategy = prefs.contextStrategy,
+                maxOutputTokens = prefs.maxOutputTokens,
+                temperature = prefs.temperature
             )
         }
     }
@@ -384,27 +483,34 @@ class SessionDetailViewModel(
     private data class StreamPrefs(
         val autoFallback: Boolean,
         val contextLimit: Int,
-        val contextStrategy: ContextStrategy
+        val contextStrategy: ContextStrategy,
+        val maxOutputTokens: Int,
+        val temperature: Float
     )
 
     private fun launchStream(flowFactory: (StreamPrefs) -> Flow<SessionStreamUpdate>) {
         activeStreamJob?.cancel()
         activeStreamJob = viewModelScope.launch {
             val prefs = preferencesRepository.preferencesFlow.first()
+            val startedAtMs = System.currentTimeMillis()
             runtimeState.value = runtimeState.value.copy(
                 isStreaming = true,
                 streamingMessageId = null,
                 streamingText = "",
                 streamingReasoning = "",
                 fallbackNotice = null,
-                liveUsage = null
+                liveUsage = null,
+                streamingStartedAtMs = startedAtMs,
+                firstTokenAtMs = null
             )
             try {
                 flowFactory(
                     StreamPrefs(
                         autoFallback = prefs.autoKeyFallback,
                         contextLimit = prefs.contextCompactionLimit,
-                        contextStrategy = prefs.contextStrategy
+                        contextStrategy = prefs.contextStrategy,
+                        maxOutputTokens = prefs.maxOutputTokens,
+                        temperature = prefs.temperature
                     )
                 ).collect { update ->
                     when (update) {
@@ -420,22 +526,38 @@ class SessionDetailViewModel(
                             runtimeState.value = runtimeState.value.copy(activeContextNotice = note)
                         }
                         is SessionStreamUpdate.StreamingText -> {
+                            val currentFirstToken = runtimeState.value.firstTokenAtMs
+                            val nextFirstToken = if (currentFirstToken == null && update.partialText.isNotEmpty()) {
+                                System.currentTimeMillis()
+                            } else {
+                                currentFirstToken
+                            }
                             runtimeState.value = runtimeState.value.copy(
                                 streamingMessageId = update.assistantMessageId.ifBlank { runtimeState.value.streamingMessageId },
                                 streamingText = update.partialText,
-                                streamingReasoning = update.reasoningText
+                                streamingReasoning = update.reasoningText,
+                                firstTokenAtMs = nextFirstToken
                             )
                         }
                         is SessionStreamUpdate.UsageReported -> {
                             runtimeState.value = runtimeState.value.copy(liveUsage = update.usage)
                         }
                         is SessionStreamUpdate.Finished -> {
+                            val updatedDurations = if (update.message.isError) {
+                                val elapsedSec = ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000L
+                                runtimeState.value.failedMessageDurationsSec + (update.message.id to elapsedSec)
+                            } else {
+                                runtimeState.value.failedMessageDurationsSec
+                            }
                             runtimeState.value = runtimeState.value.copy(
                                 isStreaming = false,
                                 streamingMessageId = null,
                                 streamingText = "",
                                 streamingReasoning = "",
-                                liveUsage = update.usage ?: runtimeState.value.liveUsage
+                                liveUsage = update.usage ?: runtimeState.value.liveUsage,
+                                streamingStartedAtMs = null,
+                                firstTokenAtMs = null,
+                                failedMessageDurationsSec = updatedDurations
                             )
                         }
                         is SessionStreamUpdate.Failed -> {
@@ -443,7 +565,9 @@ class SessionDetailViewModel(
                                 isStreaming = false,
                                 streamingMessageId = null,
                                 streamingText = "",
-                                streamingReasoning = ""
+                                streamingReasoning = "",
+                                streamingStartedAtMs = null,
+                                firstTokenAtMs = null
                             )
                         }
                     }
@@ -453,7 +577,9 @@ class SessionDetailViewModel(
                     isStreaming = false,
                     streamingMessageId = null,
                     streamingText = "",
-                    streamingReasoning = ""
+                    streamingReasoning = "",
+                    streamingStartedAtMs = null,
+                    firstTokenAtMs = null
                 )
             }
         }
@@ -467,7 +593,12 @@ class SessionDetailViewModel(
             isStreaming = false,
             streamingMessageId = null,
             streamingText = "",
-            streamingReasoning = ""
+            streamingReasoning = "",
+            streamingStartedAtMs = null,
+            firstTokenAtMs = null,
+            agentStartedAtMs = null,
+            agentFirstTokenAtMs = null,
+            pendingAgentFailureTiming = null
         )
     }
 
@@ -559,11 +690,28 @@ class SessionDetailViewModel(
         }
     }
 
+    fun setMaxOutputTokens(tokens: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setMaxOutputTokens(tokens)
+        }
+    }
+
+    fun setTemperature(temperature: Float) {
+        viewModelScope.launch {
+            preferencesRepository.setTemperature(temperature)
+        }
+    }
+
     fun summarizeOlderContext() {
         if (runtimeState.value.isSummarizing || uiState.value.isStreaming) return
         viewModelScope.launch {
             runtimeState.value = runtimeState.value.copy(isSummarizing = true)
-            repository.summarizeOlderContext(sessionId).fold(
+            val prefs = preferencesRepository.preferencesFlow.first()
+            repository.summarizeOlderContext(
+                sessionId = sessionId,
+                maxOutputTokens = prefs.maxOutputTokens,
+                temperature = prefs.temperature
+            ).fold(
                 onSuccess = {
                     runtimeState.value = runtimeState.value.copy(
                         isSummarizing = false,

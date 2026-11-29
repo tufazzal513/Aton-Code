@@ -242,8 +242,10 @@ class AtonRepository(
         attachments: List<com.atoncode.app.core.ai.ChatImageAttachment> = emptyList(),
         attachmentSummary: String? = null,
         autoFallbackEnabled: Boolean = true,
-        maxHistoryMessages: Int = 24,
-        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW
+        maxHistoryMessages: Int = 12,
+        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ): Flow<SessionStreamUpdate> = chatRepository.sendMessage(
         sessionId = sessionId,
         content = content,
@@ -251,41 +253,56 @@ class AtonRepository(
         attachmentSummary = attachmentSummary,
         autoFallbackEnabled = autoFallbackEnabled,
         maxHistoryMessages = maxHistoryMessages,
-        contextStrategy = contextStrategy
+        contextStrategy = contextStrategy,
+        maxOutputTokens = maxOutputTokens,
+        temperature = temperature
     )
 
     fun regenerateLastResponse(
         sessionId: String,
         autoFallbackEnabled: Boolean = true,
-        maxHistoryMessages: Int = 24,
-        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW
+        maxHistoryMessages: Int = 12,
+        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ): Flow<SessionStreamUpdate> = chatRepository.regenerateLastResponse(
         sessionId = sessionId,
         autoFallbackEnabled = autoFallbackEnabled,
         maxHistoryMessages = maxHistoryMessages,
-        contextStrategy = contextStrategy
+        contextStrategy = contextStrategy,
+        maxOutputTokens = maxOutputTokens,
+        temperature = temperature
     )
 
     fun retryFailedMessage(
         sessionId: String,
         failedMessageId: String,
         autoFallbackEnabled: Boolean = true,
-        maxHistoryMessages: Int = 24,
-        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW
+        maxHistoryMessages: Int = 12,
+        contextStrategy: com.atoncode.app.domain.model.ContextStrategy = com.atoncode.app.domain.model.ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ): Flow<SessionStreamUpdate> = chatRepository.retryFailedMessage(
         sessionId = sessionId,
         failedMessageId = failedMessageId,
         autoFallbackEnabled = autoFallbackEnabled,
         maxHistoryMessages = maxHistoryMessages,
-        contextStrategy = contextStrategy
+        contextStrategy = contextStrategy,
+        maxOutputTokens = maxOutputTokens,
+        temperature = temperature
     )
 
     suspend fun deleteMessage(sessionId: String, messageId: String) {
         chatRepository.deleteMessage(sessionId, messageId)
     }
 
-    suspend fun summarizeOlderContext(sessionId: String, keepRecentCount: Int = 6): Result<MessageEntity> {
-        return chatRepository.summarizeOlderContext(sessionId, keepRecentCount)
+    suspend fun summarizeOlderContext(
+        sessionId: String,
+        keepRecentCount: Int = 6,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
+    ): Result<MessageEntity> {
+        return chatRepository.summarizeOlderContext(sessionId, keepRecentCount, maxOutputTokens, temperature)
     }
 
     // Projects

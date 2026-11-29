@@ -22,6 +22,7 @@ import com.atoncode.app.core.database.ProviderConnectionEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.database.SessionEntity
 import com.atoncode.app.domain.model.AgentMode
+import com.atoncode.app.domain.model.ApiProtocol
 import com.atoncode.app.domain.model.ConnectionStatus
 import com.atoncode.app.domain.model.ContextStrategy
 import kotlinx.coroutines.CancellationException
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.math.round
 
 sealed interface SessionStreamUpdate {
     data class FallbackNotice(val message: String) : SessionStreamUpdate
@@ -120,8 +122,10 @@ class ChatRepository(
         attachments: List<ChatImageAttachment> = emptyList(),
         attachmentSummary: String? = null,
         autoFallbackEnabled: Boolean = true,
-        maxHistoryMessages: Int = 24,
-        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW
+        maxHistoryMessages: Int = 12,
+        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ): Flow<SessionStreamUpdate> = flow {
         val now = System.currentTimeMillis()
         val computedSummary = attachmentSummary ?: formatAttachmentSummary(attachments)
@@ -142,15 +146,19 @@ class ChatRepository(
             attachments = attachments,
             autoFallbackEnabled = autoFallbackEnabled,
             maxHistoryMessages = maxHistoryMessages,
-            contextStrategy = contextStrategy
+            contextStrategy = contextStrategy,
+            maxOutputTokens = maxOutputTokens,
+            temperature = temperature
         ).collect { emit(it) }
     }
 
     fun regenerateLastResponse(
         sessionId: String,
         autoFallbackEnabled: Boolean = true,
-        maxHistoryMessages: Int = 24,
-        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW
+        maxHistoryMessages: Int = 12,
+        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ): Flow<SessionStreamUpdate> = flow {
         val all = store.getMessagesForSession(sessionId)
         val lastUser = all.lastOrNull { it.role == "user" }
@@ -167,7 +175,9 @@ class ChatRepository(
             attachments = emptyList(),
             autoFallbackEnabled = autoFallbackEnabled,
             maxHistoryMessages = maxHistoryMessages,
-            contextStrategy = contextStrategy
+            contextStrategy = contextStrategy,
+            maxOutputTokens = maxOutputTokens,
+            temperature = temperature
         ).collect { emit(it) }
     }
 
@@ -175,8 +185,10 @@ class ChatRepository(
         sessionId: String,
         failedMessageId: String,
         autoFallbackEnabled: Boolean = true,
-        maxHistoryMessages: Int = 24,
-        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW
+        maxHistoryMessages: Int = 12,
+        contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ): Flow<SessionStreamUpdate> = flow {
         val all = store.getMessagesForSession(sessionId)
         val failedMsg = all.firstOrNull { it.id == failedMessageId }
@@ -201,7 +213,9 @@ class ChatRepository(
             attachments = emptyList(),
             autoFallbackEnabled = autoFallbackEnabled,
             maxHistoryMessages = maxHistoryMessages,
-            contextStrategy = contextStrategy
+            contextStrategy = contextStrategy,
+            maxOutputTokens = maxOutputTokens,
+            temperature = temperature
         ).collect { emit(it) }
     }
 
@@ -214,7 +228,9 @@ class ChatRepository(
 
     suspend fun summarizeOlderContext(
         sessionId: String,
-        keepRecentCount: Int = 6
+        keepRecentCount: Int = 6,
+        maxOutputTokens: Int = 1024,
+        temperature: Float? = 0.2f
     ): Result<MessageEntity> {
         val session = store.getSession(sessionId) ?: return Result.failure(IllegalStateException("Session not found."))
         val provider = store.getProvider(session.providerId)
@@ -246,6 +262,13 @@ class ChatRepository(
             return Result.failure(IllegalStateException("No usable API key found for ${provider.name}."))
         }
 
+        val protocol = runCatching { ApiProtocol.valueOf(provider.protocol) }.getOrNull()
+        val isOpenAiCompatible = protocol == ApiProtocol.OPENAI_CHAT_COMPLETIONS || protocol == ApiProtocol.OPENAI_RESPONSES
+        val effectiveMaxTokens = if (isOpenAiCompatible) maxOutputTokens.takeIf { it > 0 } else null
+        val effectiveTemperature = if (isOpenAiCompatible) {
+            temperature?.let { round(it * 100.0) / 100.0 }
+        } else null
+
         val response = adapter.completeChat(
             provider = provider,
             apiKey = rawKey,
@@ -258,7 +281,9 @@ class ChatRepository(
                     )
                 ),
                 systemPrompt = "You produce accurate technical conversation summaries preserving concrete symbols, files, and decisions.",
-                stream = false
+                stream = false,
+                temperature = effectiveTemperature,
+                maxTokens = effectiveMaxTokens
             )
         ).getOrElse { return Result.failure(it) }
 
@@ -291,7 +316,9 @@ class ChatRepository(
         attachments: List<ChatImageAttachment>,
         autoFallbackEnabled: Boolean,
         maxHistoryMessages: Int,
-        contextStrategy: ContextStrategy
+        contextStrategy: ContextStrategy,
+        maxOutputTokens: Int,
+        temperature: Float?
     ): Flow<SessionStreamUpdate> = flow {
         val session = store.getSession(sessionId) ?: return@flow
         val provider = store.getProvider(session.providerId)
@@ -440,11 +467,20 @@ class ChatRepository(
             attachmentCount = attachments.size
         )
 
+        val protocol = runCatching { ApiProtocol.valueOf(provider.protocol) }.getOrNull()
+        val isOpenAiCompatible = protocol == ApiProtocol.OPENAI_CHAT_COMPLETIONS || protocol == ApiProtocol.OPENAI_RESPONSES
+        val effectiveMaxTokens = if (isOpenAiCompatible) maxOutputTokens.takeIf { it > 0 } else null
+        val effectiveTemperature = if (isOpenAiCompatible) {
+            temperature?.let { round(it * 100.0) / 100.0 }
+        } else null
+
         val request = ChatCompletionRequest(
             modelId = resolvedModel,
             messages = contextBuild.messages,
             systemPrompt = systemPrompt,
-            stream = provider.supportsStreaming
+            stream = provider.supportsStreaming,
+            temperature = effectiveTemperature,
+            maxTokens = effectiveMaxTokens
         )
 
         val attemptedKeyIds = mutableSetOf<String>()

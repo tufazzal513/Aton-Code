@@ -5,6 +5,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +38,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,9 +52,14 @@ import androidx.compose.ui.unit.dp
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.MessageStatus
 import com.atoncode.app.core.ui.theme.LocalAtonColors
+import com.example.BuildConfig
 import kotlinx.coroutines.delay
+import java.net.URI
+import java.time.Instant
 import java.util.Date
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatMessageItem(
     message: MessageEntity,
@@ -60,6 +68,10 @@ fun ChatMessageItem(
     isStreamingActive: Boolean,
     liveStreamingText: String = "",
     liveReasoningText: String = "",
+    streamingStartedAtMs: Long? = null,
+    firstTokenAtMs: Long? = null,
+    providerBaseUrl: String? = null,
+    errorElapsedSeconds: Long? = null,
     onCopied: (String) -> Unit,
     onRetry: (() -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
@@ -328,6 +340,31 @@ fun ChatMessageItem(
                     )
                 }
 
+                if (isLiveBubble && streamingStartedAtMs != null) {
+                    var nowMs by remember(streamingStartedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(isLiveBubble, streamingStartedAtMs) {
+                        while (isLiveBubble) {
+                            nowMs = System.currentTimeMillis()
+                            delay(1000L)
+                        }
+                    }
+                    val totalSec = ((nowMs - streamingStartedAtMs).coerceAtLeast(0L) / 1000L)
+                    val statusLine = if (firstTokenAtMs == null || displayContent.isEmpty()) {
+                        "Waiting for the model… ${totalSec}s"
+                    } else {
+                        val secSinceFirst = ((nowMs - firstTokenAtMs).coerceAtLeast(1000L)) / 1000.0
+                        val tokPerSec = (displayContent.length / 4.0) / secSinceFirst
+                        String.format(Locale.US, "Writing… %ds · ≈%.1f tok/s", totalSec, tokPerSec)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = statusLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = atonColors.mutedText,
+                        modifier = Modifier.testTag("streaming_live_status")
+                    )
+                }
+
                 // If partial text was preserved before an error occurred, render the error callout underneath
                 if (message.isError && !message.errorMessage.isNullOrBlank() && displayContent != message.errorMessage) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -383,7 +420,10 @@ fun ChatMessageItem(
                             Spacer(modifier = Modifier.width(1.dp))
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                            verticalArrangement = Arrangement.Center
+                        ) {
                             if (message.isError && onRetry != null) {
                                 TextButton(
                                     onClick = onRetry,
@@ -404,6 +444,27 @@ fun ChatMessageItem(
                                     Text("Providers", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
+                            if (message.isError) {
+                                TextButton(
+                                    onClick = {
+                                        val details = buildErrorDetailsText(
+                                            message = message,
+                                            providerName = providerDisplayName?.takeIf { it.isNotBlank() }
+                                                ?: message.providerId
+                                                ?: "unknown",
+                                            providerHost = extractSafeHost(providerBaseUrl),
+                                            elapsedSeconds = errorElapsedSeconds
+                                        )
+                                        clipboard.setText(AnnotatedString(details))
+                                        onCopied("Copied")
+                                    },
+                                    modifier = Modifier.testTag("copy_error_details_${message.id}")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Copy details", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                             if (!message.isError && isLatestAssistant && onRegenerate != null) {
                                 TextButton(
                                     onClick = onRegenerate,
@@ -419,6 +480,50 @@ fun ChatMessageItem(
                 }
             }
         }
+    }
+}
+
+private fun extractSafeHost(rawUrl: String?): String {
+    val trimmed = rawUrl?.trim().orEmpty()
+    if (trimmed.isEmpty()) return "unknown"
+    return runCatching {
+        val uri = URI(trimmed)
+        uri.host?.takeIf { it.isNotBlank() }
+            ?: trimmed.substringAfter("://")
+                .substringBefore("/")
+                .substringBefore("?")
+                .substringBefore("#")
+                .substringAfter("@")
+                .substringBefore(":")
+                .takeIf { it.isNotBlank() }
+            ?: "unknown"
+    }.getOrDefault("unknown")
+}
+
+private fun buildErrorDetailsText(
+    message: MessageEntity,
+    providerName: String,
+    providerHost: String,
+    elapsedSeconds: Long?
+): String {
+    val timeIso = Instant.ofEpochMilli(message.createdAt).toString()
+    val receivedChars = if (message.content.isNotBlank() && message.content != message.errorMessage) {
+        message.content.length
+    } else {
+        0
+    }
+    return buildString {
+        appendLine("Time: $timeIso")
+        appendLine("App version: ${BuildConfig.VERSION_NAME}")
+        appendLine("Provider: $providerName")
+        appendLine("Host: $providerHost")
+        appendLine("Model: ${message.modelId?.ifBlank { null } ?: "unknown"}")
+        appendLine("Error type: ${message.errorType?.ifBlank { null } ?: "UNKNOWN"}")
+        appendLine("Error message: ${message.errorMessage?.ifBlank { null } ?: "Unknown error"}")
+        if (elapsedSeconds != null) {
+            appendLine("Elapsed: ${elapsedSeconds}s")
+        }
+        append("Chars received: $receivedChars")
     }
 }
 

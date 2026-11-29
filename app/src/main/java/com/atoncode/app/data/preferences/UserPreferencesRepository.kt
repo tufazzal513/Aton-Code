@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -34,7 +35,9 @@ data class UserPreferences(
     val webSearchMaxResults: Int = 5,
     val defaultProviderId: String = "anthropic",
     val defaultModelId: String = "",
-    val contextCompactionLimit: Int = 24,
+    val contextCompactionLimit: Int = 12,
+    val maxOutputTokens: Int = 1024,
+    val temperature: Float = 0.2f,
     val contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
     val permissionMode: PermissionMode = PermissionMode.ASK_EVERY_TIME,
     val terminalDefaultWorkingDir: String = "",
@@ -69,6 +72,8 @@ class UserPreferencesRepository(private val context: Context) {
         val DEFAULT_PROVIDER_ID = stringPreferencesKey("default_provider_id")
         val DEFAULT_MODEL_ID = stringPreferencesKey("default_model_id")
         val CONTEXT_LIMIT = intPreferencesKey("context_compaction_limit")
+        val MAX_OUTPUT_TOKENS = intPreferencesKey("max_output_tokens")
+        val TEMPERATURE = floatPreferencesKey("temperature")
         val CONTEXT_STRATEGY = stringPreferencesKey("context_strategy")
         val PERMISSION_MODE = stringPreferencesKey("permission_mode")
         val TERMINAL_DEFAULT_DIR = stringPreferencesKey("terminal_default_working_dir")
@@ -101,7 +106,9 @@ class UserPreferencesRepository(private val context: Context) {
             webSearchMaxResults = (prefs[Keys.WEB_SEARCH_MAX_RESULTS] ?: 5).coerceIn(1, 10),
             defaultProviderId = prefs[Keys.DEFAULT_PROVIDER_ID] ?: "anthropic",
             defaultModelId = prefs[Keys.DEFAULT_MODEL_ID] ?: "",
-            contextCompactionLimit = prefs[Keys.CONTEXT_LIMIT] ?: 24,
+            contextCompactionLimit = prefs[Keys.CONTEXT_LIMIT] ?: 12,
+            maxOutputTokens = (prefs[Keys.MAX_OUTPUT_TOKENS] ?: 1024).coerceIn(0, 8192),
+            temperature = (prefs[Keys.TEMPERATURE] ?: 0.2f).coerceIn(0.0f, 1.5f),
             contextStrategy = prefs[Keys.CONTEXT_STRATEGY]?.let { runCatching { ContextStrategy.valueOf(it) }.getOrNull() } ?: ContextStrategy.SLIDING_WINDOW,
             permissionMode = prefs[Keys.PERMISSION_MODE]?.let { runCatching { PermissionMode.valueOf(it) }.getOrNull() } ?: PermissionMode.ASK_EVERY_TIME,
             terminalDefaultWorkingDir = prefs[Keys.TERMINAL_DEFAULT_DIR] ?: "",
@@ -174,6 +181,14 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setContextCompactionLimit(limit: Int) {
         context.atonDataStore.edit { it[Keys.CONTEXT_LIMIT] = limit.coerceIn(4, 100) }
+    }
+
+    suspend fun setMaxOutputTokens(tokens: Int) {
+        context.atonDataStore.edit { it[Keys.MAX_OUTPUT_TOKENS] = tokens.coerceIn(0, 8192) }
+    }
+
+    suspend fun setTemperature(temperature: Float) {
+        context.atonDataStore.edit { it[Keys.TEMPERATURE] = temperature.coerceIn(0.0f, 1.5f) }
     }
 
     suspend fun setContextStrategy(strategy: ContextStrategy) {

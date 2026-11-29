@@ -454,7 +454,8 @@ fun SessionDetailScreen(
                     }
 
                     items(uiState.messages, key = { it.id }) { msg ->
-                        val msgProviderName = uiState.providers.firstOrNull { it.id == msg.providerId }?.name
+                        val msgProvider = uiState.providers.firstOrNull { it.id == msg.providerId }
+                        val msgProviderName = msgProvider?.name
                         val isLiveRow = uiState.isStreaming && msg.id == uiState.streamingMessageId
                         ChatMessageItem(
                             message = msg,
@@ -463,6 +464,10 @@ fun SessionDetailScreen(
                             isStreamingActive = uiState.isStreaming,
                             liveStreamingText = if (isLiveRow) uiState.streamingText else msg.content,
                             liveReasoningText = if (isLiveRow) uiState.streamingReasoning else "",
+                            streamingStartedAtMs = if (isLiveRow) uiState.streamingStartedAtMs else null,
+                            firstTokenAtMs = if (isLiveRow) uiState.firstTokenAtMs else null,
+                            providerBaseUrl = msgProvider?.baseUrl ?: activeProvider?.baseUrl,
+                            errorElapsedSeconds = uiState.failedMessageDurationsSec[msg.id],
                             onCopied = { feedback -> viewModel.postFeedback(feedback) },
                             onRetry = if (msg.isError) {
                                 { viewModel.retryMessage(msg.id) }
@@ -492,6 +497,9 @@ fun SessionDetailScreen(
                                 isStreamingActive = true,
                                 liveStreamingText = uiState.streamingText,
                                 liveReasoningText = uiState.streamingReasoning,
+                                streamingStartedAtMs = uiState.streamingStartedAtMs,
+                                firstTokenAtMs = uiState.firstTokenAtMs,
+                                providerBaseUrl = activeProvider?.baseUrl,
                                 onCopied = { feedback -> viewModel.postFeedback(feedback) }
                             )
                         }
@@ -584,11 +592,15 @@ fun SessionDetailScreen(
         ChatContextDialog(
             currentStrategy = uiState.contextStrategy,
             currentLimit = uiState.contextLimit,
+            currentMaxOutputTokens = uiState.maxOutputTokens,
+            currentTemperature = uiState.temperature,
             knownContextWindow = uiState.knownContextWindow,
             totalMessages = uiState.messages.size,
             isSummarizing = uiState.isSummarizing,
             onSetStrategy = viewModel::setContextStrategy,
             onSetLimit = viewModel::setContextLimit,
+            onSetMaxOutputTokens = viewModel::setMaxOutputTokens,
+            onSetTemperature = viewModel::setTemperature,
             onSummarizeOlder = viewModel::summarizeOlderContext,
             onDismiss = { showContextDialog = false }
         )

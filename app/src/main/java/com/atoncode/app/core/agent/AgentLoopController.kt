@@ -20,6 +20,7 @@ import com.atoncode.app.core.database.MessageStatus
 import com.atoncode.app.core.database.ProviderConnectionEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.domain.model.AgentMode
+import com.atoncode.app.domain.model.ApiProtocol
 import com.atoncode.app.domain.model.ConnectionStatus
 import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionDecision
@@ -29,6 +30,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.math.round
 
 /**
  * Autonomous multi-step AI agent loop controller.
@@ -200,12 +202,20 @@ class AgentLoopController(
                         )
                     }
 
+                    val protocol = runCatching { ApiProtocol.valueOf(provider.protocol) }.getOrNull()
+                    val isOpenAiCompatible = protocol == ApiProtocol.OPENAI_CHAT_COMPLETIONS || protocol == ApiProtocol.OPENAI_RESPONSES
+                    val effectiveMaxTokens = if (isOpenAiCompatible) context.maxOutputTokens.takeIf { it > 0 } else null
+                    val effectiveTemperature = if (isOpenAiCompatible) {
+                        context.temperature?.let { round(it * 100.0) / 100.0 }
+                    } else null
                     val request = ChatCompletionRequest(
                         modelId = resolvedModel,
                         messages = workingMessages.toList(),
                         systemPrompt = systemPrompt,
                         stream = provider.supportsStreaming,
-                        tools = providerToolDefs
+                        tools = providerToolDefs,
+                        temperature = effectiveTemperature,
+                        maxTokens = effectiveMaxTokens
                     )
 
                     val accumText = StringBuilder()
