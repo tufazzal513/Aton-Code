@@ -110,7 +110,7 @@ fun ChatMessageItem(
     errorElapsedSeconds: Long? = null,
     associatedTools: List<ToolExecutionEntity> = emptyList(),
     fallbackNotices: List<String> = emptyList(),
-    onAnswerQuestion: ((String) -> Unit)? = null,
+    onAnswerQuestion: ((questionId: String, answer: String) -> Unit)? = null,
     onCopied: (String) -> Unit,
     onRetry: (() -> Unit)? = null,
     onContinue: (() -> Unit)? = null,
@@ -464,7 +464,7 @@ fun ChatMessageItem(
                     associatedTools.forEach { toolExec ->
                         ToolExecutionCard(
                             execution = toolExec,
-                            onAnswerQuestion = onAnswerQuestion
+                            onAnswerQuestion = { answer -> onAnswerQuestion?.invoke(toolExec.id, answer) }
                         )
                     }
 

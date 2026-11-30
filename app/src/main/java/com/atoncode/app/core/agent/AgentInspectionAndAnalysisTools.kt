@@ -18,7 +18,8 @@ internal fun createInspectionReadAndAnalysisTools(): List<AgentTool> = listOf(
     AnalyzeFileTool(),
     InspectImportsTool(),
     FindReferencesTool(),
-    DetectPossibleErrorsTool()
+    DetectPossibleErrorsTool(),
+    QuestionTool()
 )
 
 private fun requireStorage(context: AgentExecutionContext): Result<ProjectStorageOperations> =
@@ -613,3 +614,82 @@ private fun Result<String>.flatMapPath(): Result<String> = fold(
     onSuccess = { validateSafePath(it, allowEmptyRoot = false) },
     onFailure = { Result.failure(it) }
 )
+
+internal class QuestionTool : AgentTool {
+    override val name = "question"
+    override val description = "Ask the user one or more clarifying or choice-based questions. Suspends the agent loop until the user answers or skips."
+    override val operationKind = ToolOperationKind.ANALYZE
+    override val parametersSchema: JsonObject = kotlinx.serialization.json.buildJsonObject {
+        put("type", kotlinx.serialization.json.JsonPrimitive("object"))
+        put("properties", kotlinx.serialization.json.buildJsonObject {
+            put("questions", kotlinx.serialization.json.buildJsonObject {
+                put("type", kotlinx.serialization.json.JsonPrimitive("array"))
+                put("description", kotlinx.serialization.json.JsonPrimitive("List of questions to ask"))
+                put("items", kotlinx.serialization.json.buildJsonObject {
+                    put("type", kotlinx.serialization.json.JsonPrimitive("object"))
+                    put("properties", kotlinx.serialization.json.buildJsonObject {
+                        put("header", kotlinx.serialization.json.buildJsonObject {
+                            put("type", kotlinx.serialization.json.JsonPrimitive("string"))
+                            put("description", kotlinx.serialization.json.JsonPrimitive("Short topic or section header"))
+                        })
+                        put("question", kotlinx.serialization.json.buildJsonObject {
+                            put("type", kotlinx.serialization.json.JsonPrimitive("string"))
+                            put("description", kotlinx.serialization.json.JsonPrimitive("The question prompt text"))
+                        })
+                        put("options", kotlinx.serialization.json.buildJsonObject {
+                            put("type", kotlinx.serialization.json.JsonPrimitive("array"))
+                            put("description", kotlinx.serialization.json.JsonPrimitive("Available choices"))
+                            put("items", kotlinx.serialization.json.buildJsonObject {
+                                put("type", kotlinx.serialization.json.JsonPrimitive("object"))
+                                put("properties", kotlinx.serialization.json.buildJsonObject {
+                                    put("label", kotlinx.serialization.json.buildJsonObject {
+                                        put("type", kotlinx.serialization.json.JsonPrimitive("string"))
+                                        put("description", kotlinx.serialization.json.JsonPrimitive("Choice text"))
+                                    })
+                                    put("description", kotlinx.serialization.json.buildJsonObject {
+                                        put("type", kotlinx.serialization.json.JsonPrimitive("string"))
+                                        put("description", kotlinx.serialization.json.JsonPrimitive("Explanation"))
+                                    })
+                                })
+                                put("required", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("label")) })
+                            })
+                        })
+                    })
+                    put("required", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("question")) })
+                })
+            })
+        })
+        put("required", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("questions")) })
+    }
+
+    override fun validateArguments(args: JsonObject): Result<Unit> {
+        val qArray = args["questions"] as? kotlinx.serialization.json.JsonArray
+        if (qArray.isNullOrEmpty() && args["question"] == null && args["prompt"] == null) {
+            return Result.failure(IllegalArgumentException("Tool 'question' requires a non-empty 'questions' array."))
+        }
+        return Result.success(Unit)
+    }
+
+    override fun extractTargetPaths(args: JsonObject): List<String> = emptyList()
+
+    override fun summarizeCall(args: JsonObject): String {
+        val qArray = args["questions"] as? kotlinx.serialization.json.JsonArray
+        val firstQ = qArray?.firstOrNull() as? JsonObject
+        val qText = (firstQ?.get("question") as? kotlinx.serialization.json.JsonPrimitive)?.content
+            ?: (args["question"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            ?: "User question"
+        return "Question: $qText"
+    }
+
+    override suspend fun execute(args: JsonObject, context: AgentExecutionContext): AgentToolResult {
+        val qId = context.currentExecutionId ?: java.util.UUID.randomUUID().toString()
+        val answer = context.questionAnswerer?.invoke(qId, args) ?: "The user dismissed the question."
+        return AgentToolResult(
+            toolName = name,
+            isSuccess = true,
+            summary = summarizeCall(args),
+            outputText = answer
+        )
+    }
+}
+

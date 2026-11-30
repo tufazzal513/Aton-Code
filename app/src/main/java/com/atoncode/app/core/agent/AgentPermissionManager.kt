@@ -491,7 +491,8 @@ class AgentPermissionManager(
                 }
             }
             if (tool is McpAgentTool) {
-                add(tool.registered.toolName)
+                add(tool.registered.remoteTool.name)
+                add(tool.registered.agentToolName)
                 add(tool.registered.serverName)
                 add(tool.name)
             } else if (isEmpty()) {

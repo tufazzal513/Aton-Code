@@ -136,7 +136,7 @@ fun ToolExecutionCard(
             options = options,
             onSelectOption = { chosen -> onAnswerQuestion(chosen) },
             onSubmitCustomAnswer = { custom -> onAnswerQuestion(custom) },
-            onSkip = { onAnswerQuestion("Skip") },
+            onSkip = { onAnswerQuestion("The user dismissed the question.") },
             modifier = modifier
         )
         return
@@ -451,12 +451,16 @@ private fun parseQuestionArguments(raw: String): Pair<String, List<String>> {
     return runCatching {
         val json = kotlinx.serialization.json.Json.parseToJsonElement(trimmed) as? kotlinx.serialization.json.JsonObject
             ?: return@runCatching ("Question" to emptyList<String>())
-        val question = (json["question"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        val qArray = json["questions"] as? kotlinx.serialization.json.JsonArray
+        val firstQ = qArray?.firstOrNull() as? kotlinx.serialization.json.JsonObject
+        val question = (firstQ?.get("question") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            ?: (firstQ?.get("header") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            ?: (json["question"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             ?: (json["prompt"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             ?: (json["header"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             ?: "Please choose an option:"
         val optionsList = mutableListOf<String>()
-        val opts = json["options"] as? kotlinx.serialization.json.JsonArray
+        val opts = (firstQ?.get("options") ?: json["options"]) as? kotlinx.serialization.json.JsonArray
         opts?.forEach { opt ->
             when (opt) {
                 is kotlinx.serialization.json.JsonPrimitive -> opt.contentOrNull?.let { optionsList.add(it) }

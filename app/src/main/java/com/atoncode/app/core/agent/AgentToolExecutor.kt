@@ -140,13 +140,17 @@ class AgentToolExecutor(
         val primaryPath = targetPaths.firstOrNull()
         val summary = tool.summarizeCall(parsedArgs)
 
-        val initialStatus = when (tool.operationKind) {
-            ToolOperationKind.READ, ToolOperationKind.ANALYZE, ToolOperationKind.MCP_READ, ToolOperationKind.GITHUB_READ -> ToolExecutionStatus.READING_FILE
-            ToolOperationKind.SEARCH, ToolOperationKind.WEB_SEARCH -> ToolExecutionStatus.SEARCHING_PROJECT
-            ToolOperationKind.CREATE -> ToolExecutionStatus.WRITING_FILE
-            ToolOperationKind.EDIT, ToolOperationKind.RENAME, ToolOperationKind.DELETE, ToolOperationKind.MCP_ACTION,
-            ToolOperationKind.GITHUB_WRITE, ToolOperationKind.GITHUB_ADMIN -> ToolExecutionStatus.EDITING_FILE
-            ToolOperationKind.COMMAND -> ToolExecutionStatus.RUNNING_COMMAND
+        val initialStatus = when {
+            tool.name == "question" -> ToolExecutionStatus.WAITING_APPROVAL
+            tool.operationKind == ToolOperationKind.READ || tool.operationKind == ToolOperationKind.ANALYZE ||
+                tool.operationKind == ToolOperationKind.MCP_READ || tool.operationKind == ToolOperationKind.GITHUB_READ -> ToolExecutionStatus.READING_FILE
+            tool.operationKind == ToolOperationKind.SEARCH || tool.operationKind == ToolOperationKind.WEB_SEARCH -> ToolExecutionStatus.SEARCHING_PROJECT
+            tool.operationKind == ToolOperationKind.CREATE -> ToolExecutionStatus.WRITING_FILE
+            tool.operationKind == ToolOperationKind.EDIT || tool.operationKind == ToolOperationKind.RENAME ||
+                tool.operationKind == ToolOperationKind.DELETE || tool.operationKind == ToolOperationKind.MCP_ACTION ||
+                tool.operationKind == ToolOperationKind.GITHUB_WRITE || tool.operationKind == ToolOperationKind.GITHUB_ADMIN -> ToolExecutionStatus.EDITING_FILE
+            tool.operationKind == ToolOperationKind.COMMAND -> ToolExecutionStatus.RUNNING_COMMAND
+            else -> ToolExecutionStatus.RUNNING_COMMAND
         }
 
         var currentExec = ToolExecutionEntity(
@@ -166,7 +170,7 @@ class AgentToolExecutor(
         onEvent(AgentEvent.ToolStarted(currentExec))
 
         var recordedDecision: PermissionDecision? = null
-        var effectiveContext = context
+        var effectiveContext = context.copy(currentExecutionId = executionId)
 
         if (tool.operationKind == ToolOperationKind.COMMAND) {
             val rawCommand = (parsedArgs["command"] as? JsonPrimitive)?.content
@@ -228,6 +232,8 @@ class AgentToolExecutor(
                 }
                 effectiveContext = context.copy(terminalApprovalRequester = bridgedRequester)
             }
+        } else if (tool.name == "question") {
+            // Built-in interactive question tool executes directly via questionAnswerer
         } else {
             val eval = permissionManager.evaluate(
                 tool = tool,

@@ -408,6 +408,13 @@ class SessionDetailViewModel(
         repository.agentRunManager.resolveApproval(approvalId, decision)
     }
 
+    fun answerQuestion(questionId: String, answer: String) {
+        val resolved = repository.agentRunManager.answerQuestion(questionId, answer)
+        if (!resolved) {
+            sendPrompt(answer)
+        }
+    }
+
     fun undoLastFileChange() {
         if (uiState.value.isStreaming) return
         viewModelScope.launch {

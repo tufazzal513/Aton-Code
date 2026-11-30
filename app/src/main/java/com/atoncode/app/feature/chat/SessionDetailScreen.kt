@@ -593,7 +593,7 @@ fun SessionDetailScreen(
                                 errorElapsedSeconds = uiState.failedMessageDurationsSec[msg.id],
                                 associatedTools = toolsByMessageId[msg.id].orEmpty(),
                                 fallbackNotices = if (msg.id == lastAssistantId) uiState.fallbackNotices else emptyList(),
-                                onAnswerQuestion = { answer -> viewModel.sendPrompt(answer) },
+                                onAnswerQuestion = { qId, answer -> viewModel.answerQuestion(qId, answer) },
                                 onCopied = { feedback -> viewModel.postFeedback(feedback) },
                                 onRetry = if (msg.isError) {
                                     { viewModel.retryMessage(msg.id) }
@@ -654,7 +654,7 @@ fun SessionDetailScreen(
                         items(orphanedTools, key = { it.id }) { exec ->
                             ToolExecutionCard(
                                 execution = exec,
-                                onAnswerQuestion = { answer -> viewModel.sendPrompt(answer) }
+                                onAnswerQuestion = { answer -> viewModel.answerQuestion(exec.id, answer) }
                             )
                         }
                     }

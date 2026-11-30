@@ -99,6 +99,13 @@ class AgentRunManager(
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pendingApprovals = ConcurrentHashMap<String, CompletableDeferred<PermissionDecision>>()
+    private val pendingQuestions = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    fun answerQuestion(questionId: String, answer: String): Boolean =
+        pendingQuestions.remove(questionId)?.complete(answer) == true
+
+    fun hasPendingQuestion(questionId: String): Boolean =
+        pendingQuestions.containsKey(questionId)
 
     fun stateForSession(sessionId: String): AgentState =
         _agentStates.value[sessionId] ?: AgentState()
@@ -216,6 +223,9 @@ class AgentRunManager(
             .forEach { entry ->
                 pendingApprovals.remove(entry.key)?.complete(PermissionDecision.DENY)
             }
+        pendingQuestions.entries.forEach { entry ->
+            pendingQuestions.remove(entry.key)?.complete("The user dismissed the question.")
+        }
         updateState(sessionId) {
             it.copy(
                 isRunning = false,
@@ -325,7 +335,23 @@ class AgentRunManager(
             temperature = temperature,
             activeSkills = activeSkills,
             resolvedCommand = resolvedCommand,
-            dynamicTools = dynamicTools
+            dynamicTools = dynamicTools,
+            questionAnswerer = { questionId, args ->
+                val deferred = CompletableDeferred<String>()
+                pendingQuestions[questionId] = deferred
+                updateState(sessionId) {
+                    it.copy(
+                        phase = AgentPhase.WAITING_APPROVAL,
+                        statusText = "Waiting for answer: ${toolRegistry.getTool("question")?.summarizeCall(args) ?: "Question"}"
+                    )
+                }
+                try {
+                    deferred.await()
+                } catch (ce: CancellationException) {
+                    pendingQuestions.remove(questionId)
+                    throw ce
+                }
+            }
         )
 
         val (bgWorkEnabled, bgNotifEnabled) = runCatching { backgroundPrefsProvider() }.getOrDefault(true to true)

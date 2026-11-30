@@ -234,19 +234,20 @@ class Phase5AgentEngineTest {
             "read_file", "read_file_range", "read_multiple_files",
             "create_file", "create_directory",
             "write_file", "replace_text", "insert_text", "delete_file", "rename_file",
-            "analyze_file", "inspect_imports", "find_references", "detect_possible_errors"
+            "analyze_file", "inspect_imports", "find_references", "detect_possible_errors",
+            "question"
         )
         val all = registry.allTools()
-        assertEquals(21, all.size)
+        assertEquals(22, all.size)
         assertEquals(expectedNames, all.map { it.name }.toSet())
         all.forEach { tool ->
             assertTrue(tool.description.isNotBlank())
             assertEquals("object", (tool.parametersSchema["type"] as JsonPrimitive).content)
             assertNotNull(tool.parametersSchema["properties"])
         }
-        // Plan mode excludes all 7 mutating tools (leaving 14 read/inspect/analyze tools)
-        assertEquals(14, registry.toolsForMode(AgentMode.PLAN).size)
-        assertEquals(21, registry.toolsForMode(AgentMode.BUILD).size)
+        // Plan mode excludes all 7 mutating tools (leaving 15 read/inspect/analyze tools including question)
+        assertEquals(15, registry.toolsForMode(AgentMode.PLAN).size)
+        assertEquals(22, registry.toolsForMode(AgentMode.BUILD).size)
     }
 
     // 2. Tool argument validation
