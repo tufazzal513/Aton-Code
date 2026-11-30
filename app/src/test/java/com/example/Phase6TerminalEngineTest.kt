@@ -493,15 +493,15 @@ class Phase6TerminalEngineTest {
     }
 
     @Test
-    fun `test 13 AgentToolRegistry exposes 28 tools with terminalEngine while preserving 21-tool default`() {
+    fun `test 13 AgentToolRegistry exposes 29 tools with terminalEngine while preserving 22-tool default`() {
         val (engine, _, _) = buildEngine()
         val defaultReg = AgentToolRegistry()
-        assertEquals(21, defaultReg.allTools().size)
-        assertEquals(14, defaultReg.toolsForMode(AgentMode.PLAN).size)
+        assertEquals(22, defaultReg.allTools().size)
+        assertEquals(15, defaultReg.toolsForMode(AgentMode.PLAN).size)
 
         val termReg = AgentToolRegistry(terminalEngine = engine)
-        assertEquals(28, termReg.allTools().size)
-        assertEquals(19, termReg.toolsForMode(AgentMode.PLAN).size)
+        assertEquals(29, termReg.allTools().size)
+        assertEquals(20, termReg.toolsForMode(AgentMode.PLAN).size)
         assertNotNull(termReg.getTool("terminal_run_command"))
         assertNotNull(termReg.getTool("terminal_get_environment"))
         assertFalse(termReg.toolsForMode(AgentMode.PLAN).any { it.name == "terminal_run_command" })
