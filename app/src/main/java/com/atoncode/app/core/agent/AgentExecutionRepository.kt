@@ -6,6 +6,7 @@ import com.atoncode.app.core.database.FileChangeEntity
 import com.atoncode.app.core.database.PermissionRuleEntity
 import com.atoncode.app.core.database.ProjectEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
+import com.atoncode.app.data.preferences.UserPreferencesRepository
 import com.atoncode.app.data.repository.ChatStore
 import com.atoncode.app.data.repository.RoomChatStore
 import kotlinx.coroutines.flow.first
@@ -35,7 +36,8 @@ interface AgentStore : ChatStore {
 
 class RoomAgentStore(
     private val db: AtonDatabase,
-    private val chatDelegate: RoomChatStore = RoomChatStore(db)
+    private val preferencesRepository: UserPreferencesRepository? = null,
+    private val chatDelegate: RoomChatStore = RoomChatStore(db, preferencesRepository)
 ) : AgentStore, ChatStore by chatDelegate {
 
     override suspend fun getProject(projectId: String): ProjectEntity? =

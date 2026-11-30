@@ -24,11 +24,16 @@ import com.atoncode.app.domain.model.ApiProtocol
 import com.atoncode.app.domain.model.ConnectionStatus
 import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionDecision
+import com.atoncode.app.data.preferences.FallbackModelTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 import kotlin.math.round
 
@@ -153,6 +158,18 @@ class AgentLoopController(
             )
         }
 
+        var activeCandidateIndex = 0
+        var activeProvider = provider
+        var activeModel = resolvedModel
+        var activeAdapter = adapter
+        var activeModelEntity = modelEntity
+        var activeKeys = keys
+        var activeRequiresKey = requiresKey
+        var activeNativeToolSupport = nativeToolSupport
+        var activeUseStructuredFallback = useStructuredFallback
+        var activeProviderToolDefs = providerToolDefs
+        var activeSystemPrompt = systemPrompt
+
         val workingMessages = contextBuild.messages.toMutableList()
         val sessionState = ToolExecutionSessionState()
         val recentCallSignatures = ArrayDeque<String>()
@@ -166,13 +183,96 @@ class AgentLoopController(
         var assistantPersisted = false
 
         val attemptedKeyIds = mutableSetOf<String>()
-        var currentKey: ApiKeyMetadataEntity? = if (keys.isEmpty()) null else {
-            val initSel = keySelectionManager.selectInitialKey(keys, session.preferredApiKeyId, attemptedKeyIds)
-            initSel.selectedKey ?: return failWithMessage(
-                task, context, provider.id, resolvedModel,
-                initSel.blockedReason ?: "No usable API keys available.",
-                ProviderErrorType.RATE_LIMITED.name, onEvent
+        val fallbackNotices = mutableListOf<String>()
+        val fallbackTargets: List<FallbackModelTarget> =
+            if (context.autoFallbackEnabled) store.getFallbackOrder() else emptyList()
+        val candidatePairs = buildList {
+            add(provider to resolvedModel)
+            fallbackTargets.forEach { target ->
+                val m = target.modelId.trim()
+                if (target.providerId.isNotBlank() && m.isNotBlank()) {
+                    val p = store.getProvider(target.providerId)
+                    if (p != null && p.isEnabled && none { it.first.id == p.id && it.second == m }) {
+                        add(p to m)
+                    }
+                }
+            }
+        }
+
+        suspend fun switchCandidateTo(index: Int): Boolean {
+            val (candProvider, candModel) = candidatePairs[index]
+            val candAdapter = adapterProvider(candProvider) ?: return false
+            val candModels = store.getModelsForProvider(candProvider.id)
+            val candModelEntity = candModels.firstOrNull { it.modelId == candModel }
+            val candCaps = candAdapter.capabilities(candProvider)
+            if (attachments.isNotEmpty()) {
+                val imgSupport = ChatImageAttachmentHelper.assessImageSupport(candProvider, candModelEntity, candModel, candCaps)
+                if (!imgSupport.isSupported) return false
+            }
+            val candKeys = store.getEnabledKeysForProvider(candProvider.id)
+            val candRequiresKey = !candProvider.isLocal && !candProvider.isCustom
+            if (candRequiresKey && candKeys.isEmpty()) return false
+
+            val candNativeTools = candProvider.supportsToolCalling &&
+                candCaps.supportsToolCalling &&
+                (candModelEntity?.supportsToolCalling != false)
+            val candStructured = !candNativeTools &&
+                (candModelEntity?.supportsStructuredOutput == true || candCaps.supportsStructuredOutput == true)
+            val candToolsEnabled = candNativeTools || candStructured
+            val candTools = if (candToolsEnabled) effectiveRegistry.toolsForMode(context.agentMode) else emptyList()
+            val candToolDefs = if (candNativeTools) candTools.map { it.toProviderDefinition() } else emptyList()
+            val candSysPrompt = AgentPromptBuilder.buildSystemPrompt(
+                context = context,
+                tools = candTools,
+                useStructuredToolFallback = candStructured
             )
+
+            activeCandidateIndex = index
+            activeProvider = candProvider
+            activeModel = candModel
+            activeAdapter = candAdapter
+            activeModelEntity = candModelEntity
+            activeKeys = candKeys
+            activeRequiresKey = candRequiresKey
+            activeNativeToolSupport = candNativeTools
+            activeUseStructuredFallback = candStructured
+            activeProviderToolDefs = candToolDefs
+            activeSystemPrompt = candSysPrompt
+            return true
+        }
+
+        var currentKey: ApiKeyMetadataEntity? = if (activeKeys.isEmpty()) null else {
+            val initSel = keySelectionManager.selectInitialKey(activeKeys, session.preferredApiKeyId, attemptedKeyIds)
+            if (initSel.selectedKey != null) {
+                initSel.selectedKey
+            } else {
+                var recovered: ApiKeyMetadataEntity? = null
+                if (context.autoFallbackEnabled) {
+                    val cooldownRef = activeKeys.firstOrNull()
+                    val rawCooldownSecret = cooldownRef?.let { secretRetriever(it.id) }
+                    for (nextIdx in 1 until candidatePairs.size) {
+                        if (!switchCandidateTo(nextIdx)) continue
+                        val selKey = if (activeKeys.isEmpty()) {
+                            if (!activeRequiresKey) null else continue
+                        } else {
+                            keySelectionManager.selectInitialKey(activeKeys, null, attemptedKeyIds).selectedKey ?: continue
+                        }
+                        val notice = keySelectionManager.formatSwitchNotice(provider.name, cooldownRef, rawCooldownSecret)
+                        fallbackNotices.add(notice)
+                        onEvent(AgentEvent.FallbackNotice(notice))
+                        recovered = selKey
+                        break
+                    }
+                }
+                if (recovered == null && (activeCandidateIndex == 0 || activeRequiresKey)) {
+                    return failWithMessage(
+                        task, context, provider.id, resolvedModel,
+                        initSel.blockedReason ?: "No usable API keys available.",
+                        ProviderErrorType.RATE_LIMITED.name, onEvent
+                    )
+                }
+                recovered
+            }
         }
 
         try {
@@ -189,31 +289,31 @@ class AgentLoopController(
                     )
                 )
 
-                // Execute single model step (with pre-output API key fallback on rate-limit/quota)
+                // Execute single model step (with pre-output same-provider key & cross-provider fallback on limit/quota errors)
                 var turnResult: SingleTurnOutcome? = null
                 while (turnResult == null) {
                     currentCoroutineContext().ensureActive()
                     val rawKey = currentKey?.let { secretRetriever(it.id) }
-                    if (currentKey != null && rawKey.isNullOrBlank() && requiresKey) {
+                    if (currentKey != null && rawKey.isNullOrBlank() && activeRequiresKey) {
                         return failWithMessage(
-                            currentTask, context, provider.id, resolvedModel,
+                            currentTask, context, activeProvider.id, activeModel,
                             "Encrypted secret for key '${currentKey.label}' is unavailable.",
-                            ProviderErrorType.INVALID_API_KEY.name, onEvent
+                            ProviderErrorType.INVALID_API_KEY.name, onEvent, fallbackNotices
                         )
                     }
 
-                    val protocol = runCatching { ApiProtocol.valueOf(provider.protocol) }.getOrNull()
+                    val protocol = runCatching { ApiProtocol.valueOf(activeProvider.protocol) }.getOrNull()
                     val isOpenAiCompatible = protocol == ApiProtocol.OPENAI_CHAT_COMPLETIONS || protocol == ApiProtocol.OPENAI_RESPONSES
                     val effectiveMaxTokens = if (isOpenAiCompatible) context.maxOutputTokens.takeIf { it > 0 } else null
                     val effectiveTemperature = if (isOpenAiCompatible) {
                         context.temperature?.let { round(it * 100.0) / 100.0 }
                     } else null
                     val request = ChatCompletionRequest(
-                        modelId = resolvedModel,
+                        modelId = activeModel,
                         messages = workingMessages.toList(),
-                        systemPrompt = systemPrompt,
-                        stream = provider.supportsStreaming,
-                        tools = providerToolDefs,
+                        systemPrompt = activeSystemPrompt,
+                        stream = activeProvider.supportsStreaming,
+                        tools = activeProviderToolDefs,
                         temperature = effectiveTemperature,
                         maxTokens = effectiveMaxTokens
                     )
@@ -225,11 +325,11 @@ class AgentLoopController(
                     var turnError: ProviderError? = null
                     var streamCompleted = false
 
-                    adapter.streamChat(provider, rawKey, request).collect { ev ->
+                    activeAdapter.streamChat(activeProvider, rawKey, request).collect { ev ->
                         when (ev) {
                             is ChatStreamEvent.TextDelta -> {
                                 accumText.append(ev.text)
-                                if (!useStructuredFallback) {
+                                if (!activeUseStructuredFallback) {
                                     onEvent(AgentEvent.TextStreaming(accumText.toString(), assistantMsgId))
                                 }
                             }
@@ -253,7 +353,7 @@ class AgentLoopController(
 
                     if (streamCompleted) {
                         currentKey?.let { k -> store.upsertApiKeyMetadata(keySelectionManager.applySuccessMetadata(k)) }
-                        store.upsertProvider(provider.copy(connectionStatus = ConnectionStatus.CONNECTED.name, lastTestedAt = System.currentTimeMillis()))
+                        store.upsertProvider(activeProvider.copy(connectionStatus = ConnectionStatus.CONNECTED.name, lastTestedAt = System.currentTimeMillis()))
                         turnUsage?.let { u ->
                             totalUsage = TokenUsage(
                                 inputTokens = totalUsage.inputTokens + u.inputTokens,
@@ -272,14 +372,26 @@ class AgentLoopController(
                             attemptedKeyIds.add(failedKey.id)
                             store.upsertApiKeyMetadata(keySelectionManager.applyFailureMetadata(failedKey, err))
                         }
-                        if (accumText.isEmpty() && failedKey != null && err.isEligibleForKeyFallback) {
-                            val next = keySelectionManager.selectNextFallbackKey(keys, failedKey, err, context.autoFallbackEnabled, attemptedKeyIds)
-                            if (next.selectedKey != null) {
-                                next.fallbackNotice?.let { notice ->
+                        if (accumText.isEmpty() && context.autoFallbackEnabled && err.isLimitOrQuotaError()) {
+                            var switched = false
+                            if (failedKey != null) {
+                                val next = keySelectionManager.selectNextFallbackKey(
+                                    keys = activeKeys,
+                                    failedKey = failedKey,
+                                    error = err,
+                                    autoFallbackEnabled = context.autoFallbackEnabled,
+                                    attemptedKeyIds = attemptedKeyIds,
+                                    providerName = activeProvider.name,
+                                    rawFailedKey = rawKey
+                                )
+                                if (next.selectedKey != null) {
+                                    val notice = next.fallbackNotice
+                                        ?: keySelectionManager.formatSwitchNotice(activeProvider.name, failedKey, rawKey)
+                                    fallbackNotices.add(notice)
                                     store.upsertProviderConnection(
                                         ProviderConnectionEntity(
-                                            providerId = provider.id,
-                                            status = ConnectionStatus.RATE_LIMITED.name,
+                                            providerId = activeProvider.id,
+                                            status = err.type.connectionStatus.name,
                                             diagnosticMessage = notice,
                                             errorType = err.type.name,
                                             lastFallbackNotice = notice,
@@ -287,14 +399,46 @@ class AgentLoopController(
                                         )
                                     )
                                     onEvent(AgentEvent.FallbackNotice(notice))
+                                    currentKey = next.selectedKey
+                                    switched = true
                                 }
-                                currentKey = next.selectedKey
-                                continue
                             }
+
+                            if (!switched) {
+                                val prevProviderName = activeProvider.name
+                                val prevProviderId = activeProvider.id
+                                for (nextIdx in (activeCandidateIndex + 1) until candidatePairs.size) {
+                                    if (!switchCandidateTo(nextIdx)) continue
+                                    val nextKey = if (activeKeys.isEmpty()) {
+                                        if (!activeRequiresKey) null else continue
+                                    } else {
+                                        keySelectionManager.selectInitialKey(activeKeys, null, attemptedKeyIds).selectedKey
+                                            ?: continue
+                                    }
+                                    val notice = keySelectionManager.formatSwitchNotice(prevProviderName, failedKey, rawKey)
+                                    fallbackNotices.add(notice)
+                                    store.upsertProviderConnection(
+                                        ProviderConnectionEntity(
+                                            providerId = prevProviderId,
+                                            status = err.type.connectionStatus.name,
+                                            diagnosticMessage = notice,
+                                            errorType = err.type.name,
+                                            lastFallbackNotice = notice,
+                                            lastTestedAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                    onEvent(AgentEvent.FallbackNotice(notice))
+                                    currentKey = nextKey
+                                    switched = true
+                                    break
+                                }
+                            }
+
+                            if (switched) continue
                         }
                         return failWithMessage(
-                            currentTask, context, provider.id, resolvedModel,
-                            err.message, err.type.name, onEvent
+                            currentTask, context, activeProvider.id, activeModel,
+                            err.message, err.type.name, onEvent, fallbackNotices
                         )
                     }
                 }
@@ -304,7 +448,7 @@ class AgentLoopController(
                 var assistantTextForHistory = turnResult.text
                 var finalResponseText = turnResult.text
 
-                if (requestedCalls.isEmpty() && useStructuredFallback) {
+                if (requestedCalls.isEmpty() && activeUseStructuredFallback) {
                     when (val parsed = StructuredToolCallParser.parse(turnResult.text)) {
                         is StructuredToolParseResult.ToolCalls -> {
                             requestedCalls = parsed.calls
@@ -332,9 +476,9 @@ class AgentLoopController(
                     val trimmed = finalResponseText.trim()
                     if (trimmed.isEmpty()) {
                         return failWithMessage(
-                            currentTask, context, provider.id, resolvedModel,
-                            "${provider.name} returned an empty response.",
-                            ProviderErrorType.ENDPOINT_ERROR.name, onEvent
+                            currentTask, context, activeProvider.id, activeModel,
+                            "${activeProvider.name} returned an empty response.",
+                            ProviderErrorType.ENDPOINT_ERROR.name, onEvent, fallbackNotices
                         )
                     }
                     val finalMsg = MessageEntity(
@@ -344,11 +488,12 @@ class AgentLoopController(
                         content = trimmed,
                         isError = false,
                         status = MessageStatus.COMPLETED,
-                        providerId = provider.id,
-                        modelId = resolvedModel,
+                        providerId = activeProvider.id,
+                        modelId = activeModel,
                         inputTokens = totalUsage.inputTokens.takeIf { it > 0 },
                         outputTokens = totalUsage.outputTokens.takeIf { it > 0 },
                         totalTokens = totalUsage.totalTokens.takeIf { it > 0 },
+                        requestMetadataJson = buildFallbackMetadataJson(fallbackNotices),
                         createdAt = assistantCreatedAt
                     )
                     store.upsertMessage(finalMsg)
@@ -386,20 +531,21 @@ class AgentLoopController(
                     return finishWithLimitMessage(
                         task = currentTask,
                         context = context,
-                        providerId = provider.id,
-                        modelId = resolvedModel,
+                        providerId = activeProvider.id,
+                        modelId = activeModel,
                         assistantMsgId = assistantMsgId,
                         createdAt = assistantCreatedAt,
                         sessionState = sessionState,
                         iterations = iterations,
                         totalToolCalls = totalToolCalls,
                         limitReason = "Reached maximum tool call budget (${context.maxToolCalls}).",
-                        onEvent = onEvent
+                        onEvent = onEvent,
+                        fallbackNotices = fallbackNotices
                     )
                 }
 
                 // Append assistant message with tool_calls for native providers
-                if (!useStructuredFallback) {
+                if (!activeUseStructuredFallback) {
                     workingMessages.add(
                         ProviderChatMessage(
                             role = "assistant",
@@ -434,19 +580,20 @@ class AgentLoopController(
                             return finishWithLimitMessage(
                                 task = currentTask,
                                 context = context,
-                                providerId = provider.id,
-                                modelId = resolvedModel,
+                                providerId = activeProvider.id,
+                                modelId = activeModel,
                                 assistantMsgId = assistantMsgId,
                                 createdAt = assistantCreatedAt,
                                 sessionState = sessionState,
                                 iterations = iterations,
                                 totalToolCalls = totalToolCalls,
                                 limitReason = "Stopped repeated identical tool call loop (${call.name}).",
-                                onEvent = onEvent
+                                onEvent = onEvent,
+                                fallbackNotices = fallbackNotices
                             )
                         }
                         val dupWarning = "Duplicate tool call '${call.name}' with identical arguments was blocked to avoid an infinite loop. Choose a different step or summarize your findings."
-                        if (!useStructuredFallback) {
+                        if (!activeUseStructuredFallback) {
                             workingMessages.add(
                                 ProviderChatMessage(
                                     role = "tool",
@@ -496,7 +643,7 @@ class AgentLoopController(
                         "[TOOL RESULT ${result.toolName} ERROR]\n${result.errorMessage ?: "Unknown tool error."}"
                     }
 
-                    if (!useStructuredFallback) {
+                    if (!activeUseStructuredFallback) {
                         workingMessages.add(
                             ProviderChatMessage(
                                 role = "tool",
@@ -510,7 +657,7 @@ class AgentLoopController(
                     }
                 }
 
-                if (useStructuredFallback && structuredObservations.isNotEmpty()) {
+                if (activeUseStructuredFallback && structuredObservations.isNotEmpty()) {
                     workingMessages.add(
                         ProviderChatMessage(
                             role = "user",
@@ -527,15 +674,16 @@ class AgentLoopController(
             return finishWithLimitMessage(
                 task = currentTask,
                 context = context,
-                providerId = provider.id,
-                modelId = resolvedModel,
+                providerId = activeProvider.id,
+                modelId = activeModel,
                 assistantMsgId = assistantMsgId,
                 createdAt = assistantCreatedAt,
                 sessionState = sessionState,
                 iterations = iterations,
                 totalToolCalls = totalToolCalls,
                 limitReason = "Reached maximum reasoning iterations (${context.maxIterations}).",
-                onEvent = onEvent
+                onEvent = onEvent,
+                fallbackNotices = fallbackNotices
             )
         } catch (ce: CancellationException) {
             withContext(NonCancellable) {
@@ -556,8 +704,9 @@ class AgentLoopController(
                             content = buildStopSummary(sessionState),
                             isError = false,
                             status = MessageStatus.STOPPED,
-                            providerId = provider.id,
-                            modelId = resolvedModel,
+                            providerId = activeProvider.id,
+                            modelId = activeModel,
+                            requestMetadataJson = buildFallbackMetadataJson(fallbackNotices),
                             createdAt = assistantCreatedAt
                         )
                     )
@@ -580,7 +729,8 @@ class AgentLoopController(
         iterations: Int,
         totalToolCalls: Int,
         limitReason: String,
-        onEvent: suspend (AgentEvent) -> Unit
+        onEvent: suspend (AgentEvent) -> Unit,
+        fallbackNotices: List<String> = emptyList()
     ): AgentTaskEntity {
         val status = if (sessionState.completedOperations > 0) AgentTaskStatus.PARTIAL else AgentTaskStatus.FAILED
         val summaryBody = buildString {
@@ -605,6 +755,7 @@ class AgentLoopController(
                 providerId = providerId,
                 modelId = modelId,
                 errorMessage = if (status == AgentTaskStatus.FAILED) limitReason else null,
+                requestMetadataJson = buildFallbackMetadataJson(fallbackNotices),
                 createdAt = createdAt
             )
         )
@@ -661,7 +812,8 @@ class AgentLoopController(
         modelId: String?,
         errorMessage: String,
         errorType: String,
-        onEvent: suspend (AgentEvent) -> Unit
+        onEvent: suspend (AgentEvent) -> Unit,
+        fallbackNotices: List<String> = emptyList()
     ): AgentTaskEntity {
         val msgId = UUID.randomUUID().toString()
         store.upsertMessage(
@@ -675,7 +827,8 @@ class AgentLoopController(
                 providerId = providerId,
                 modelId = modelId,
                 errorMessage = errorMessage,
-                errorType = errorType
+                errorType = errorType,
+                requestMetadataJson = buildFallbackMetadataJson(fallbackNotices)
             )
         )
         val failed = task.copy(
@@ -687,6 +840,13 @@ class AgentLoopController(
         onEvent(AgentEvent.StatusUpdated(AgentPhase.FAILED, errorMessage, failed.iterationsUsed))
         onEvent(AgentEvent.TaskFinished(failed, msgId))
         return failed
+    }
+
+    private fun buildFallbackMetadataJson(fallbackNotices: List<String>): String? {
+        if (fallbackNotices.isEmpty()) return null
+        return buildJsonObject {
+            put("fallbackNotices", JsonArray(fallbackNotices.map { JsonPrimitive(it) }))
+        }.toString()
     }
 
     private suspend fun refreshSessionSummary(sessionId: String, summarySeed: String) {

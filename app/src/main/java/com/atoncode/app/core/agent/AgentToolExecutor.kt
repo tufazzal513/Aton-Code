@@ -169,7 +169,9 @@ class AgentToolExecutor(
         var effectiveContext = context
 
         if (tool.operationKind == ToolOperationKind.COMMAND) {
-            val commandDenyReason = evaluateCommandGate(context)
+            val rawCommand = (parsedArgs["command"] as? JsonPrimitive)?.content
+                ?: (parsedArgs["cmd"] as? JsonPrimitive)?.content
+            val commandDenyReason = evaluateCommandGate(context, rawCommand, targetPaths)
             if (commandDenyReason != null) {
                 val deniedExec = currentExec.copy(
                     status = ToolExecutionStatus.DENIED.name,
@@ -404,7 +406,11 @@ class AgentToolExecutor(
         }
     }
 
-    private suspend fun evaluateCommandGate(context: AgentExecutionContext): String? {
+    private suspend fun evaluateCommandGate(
+        context: AgentExecutionContext,
+        rawCommand: String?,
+        targetPaths: List<String>
+    ): String? {
         if (context.agentMode == AgentMode.PLAN) {
             return "Plan Mode is read-only and blocks terminal command execution."
         }
@@ -412,14 +418,24 @@ class AgentToolExecutor(
             return "Permission mode is set to Read Only; executing terminal commands is blocked."
         }
         val rules = store.getPermissionRules()
-        val projectRule = context.projectId?.let { pid ->
-            rules.firstOrNull { it.scope == pid && it.category == PermissionCategory.EXECUTE_COMMANDS.name }
+        val candidates = (listOfNotNull(rawCommand?.trim()?.takeIf { it.isNotEmpty() }) + targetPaths).distinct()
+        val wildcardShellRule = AgentPermissionManager.findLastMatchingWildcardRule(
+            rules = rules,
+            toolKey = "shell",
+            candidates = candidates,
+            isPath = false
+        )
+        if (wildcardShellRule?.decision == PermissionDecision.DENY.name) {
+            return AgentPermissionManager.DENIED_BY_RULE_MESSAGE
         }
-        val effective = projectRule ?: rules.firstOrNull {
+        val projectRule = context.projectId?.let { pid ->
+            rules.lastOrNull { it.scope == pid && it.category == PermissionCategory.EXECUTE_COMMANDS.name }
+        }
+        val effective = projectRule ?: rules.lastOrNull {
             it.scope == "GLOBAL" && it.category == PermissionCategory.EXECUTE_COMMANDS.name
         }
-        if (effective?.decision == PermissionDecision.DENY.name) {
-            return "Execute Commands is explicitly denied by your permission rules."
+        if (effective?.decision == PermissionDecision.DENY.name && wildcardShellRule == null) {
+            return AgentPermissionManager.DENIED_BY_RULE_MESSAGE
         }
         return null
     }

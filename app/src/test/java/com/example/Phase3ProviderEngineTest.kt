@@ -185,9 +185,10 @@ class Phase3ProviderEngineTest {
         val disabled = manager.selectNextFallbackKey(allKeys, key1, rateLimitErr, autoFallbackEnabled = false, attemptedKeyIds = setOf("k1"))
         assertNull(disabled.selectedKey)
 
-        // Cooldown is applied and expires after retryAfterSeconds
+        // Cooldown is applied until the next local day
         val cooled = manager.applyFailureMetadata(key1, rateLimitErr)
-        assertEquals(40_000L, cooled.cooldownUntilMs)
+        assertEquals(manager.nextLocalMidnightMs(nowMs), cooled.cooldownUntilMs)
+        assertTrue(cooled.cooldownUntilMs > nowMs)
         val skippedDuringCooldown = manager.selectInitialKey(listOf(cooled, key2))
         assertEquals("k2", skippedDuringCooldown.selectedKey?.id)
     }

@@ -704,7 +704,8 @@ object CommandRiskClassifier {
  */
 class TerminalPermissionManager(
     private val rulesProvider: suspend () -> List<PermissionRuleEntity>,
-    private val ruleSaver: suspend (PermissionRuleEntity) -> Unit
+    private val ruleSaver: suspend (PermissionRuleEntity) -> Unit,
+    private val projectRulesProvider: suspend (String?) -> List<PermissionRuleEntity> = { emptyList() }
 ) {
     companion object {
         fun categoryRuleKey(category: TerminalCommandCategory): String = "TERM_${category.name}"
@@ -786,15 +787,52 @@ class TerminalPermissionManager(
             )
         }
 
-        // 4. Consult AgentPermissionManager EXECUTE_COMMANDS rule & category rules
-        val rules = rulesProvider()
+        // 4. Consult shell:* wildcard rules + AgentPermissionManager EXECUTE_COMMANDS rule & category rules
+        val rules = rulesProvider() + projectRulesProvider(projectId)
+        val wildcardShellRule = AgentPermissionManager.findLastMatchingWildcardRule(
+            rules = rules,
+            toolKey = "shell",
+            candidates = listOf(rawCommand.trim()),
+            isPath = false
+        )
+        if (wildcardShellRule != null) {
+            when (wildcardShellRule.decision) {
+                PermissionDecision.DENY.name -> return TerminalPermissionEvaluation(
+                    outcome = TerminalPermissionOutcome.DENY,
+                    riskLevel = classification.riskLevel,
+                    category = classification.category,
+                    reason = AgentPermissionManager.DENIED_BY_RULE_MESSAGE,
+                    workingDirectory = canonicalDir.path,
+                    sanitizedCommand = sanitizedCmd
+                )
+                PermissionDecision.ALLOW_ONCE.name -> return TerminalPermissionEvaluation(
+                    outcome = TerminalPermissionOutcome.REQUIRE_APPROVAL,
+                    riskLevel = classification.riskLevel,
+                    category = classification.category,
+                    reason = "Command requires confirmation by permission rule.",
+                    workingDirectory = canonicalDir.path,
+                    sanitizedCommand = sanitizedCmd,
+                    allowAlwaysOption = isAlwaysAllowPermitted(classification)
+                )
+                PermissionDecision.ALWAYS_ALLOW.name -> return TerminalPermissionEvaluation(
+                    outcome = TerminalPermissionOutcome.ALLOW,
+                    riskLevel = classification.riskLevel,
+                    category = classification.category,
+                    reason = "Allowed by shell permission rule.",
+                    workingDirectory = canonicalDir.path,
+                    sanitizedCommand = sanitizedCmd,
+                    allowAlwaysOption = true
+                )
+            }
+        }
+
         val execRule = findEffectiveRule(rules, PermissionCategory.EXECUTE_COMMANDS.name, projectId)
         if (execRule?.decision == PermissionDecision.DENY.name) {
             return TerminalPermissionEvaluation(
                 outcome = TerminalPermissionOutcome.DENY,
                 riskLevel = classification.riskLevel,
                 category = classification.category,
-                reason = "Terminal command execution is explicitly denied in Permissions settings.",
+                reason = AgentPermissionManager.DENIED_BY_RULE_MESSAGE,
                 workingDirectory = canonicalDir.path,
                 sanitizedCommand = sanitizedCmd
             )
@@ -807,7 +845,7 @@ class TerminalPermissionManager(
                 outcome = TerminalPermissionOutcome.DENY,
                 riskLevel = classification.riskLevel,
                 category = classification.category,
-                reason = "${classification.category.label} commands are denied by your permission rules.",
+                reason = AgentPermissionManager.DENIED_BY_RULE_MESSAGE,
                 workingDirectory = canonicalDir.path,
                 sanitizedCommand = sanitizedCmd
             )

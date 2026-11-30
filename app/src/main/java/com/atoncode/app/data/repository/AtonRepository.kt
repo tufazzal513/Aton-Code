@@ -51,6 +51,7 @@ import com.atoncode.app.core.terminal.TerminalHistoryRepository
 import com.atoncode.app.core.terminal.TerminalPermissionManager
 import com.atoncode.app.core.terminal.TerminalProcessManager
 import com.atoncode.app.core.terminal.TerminalSessionManager
+import com.atoncode.app.data.preferences.FallbackModelTarget
 import com.atoncode.app.data.preferences.UserPreferencesRepository
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ApiProtocol
@@ -58,6 +59,9 @@ import com.atoncode.app.domain.model.ConnectionStatus
 import com.atoncode.app.domain.model.ContextStrategy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -81,7 +85,8 @@ class AtonRepository(
         db = db,
         secretRetriever = { keyId -> keyStore.retrieveSecret(keyId) },
         adapterRegistry = adapterRegistry,
-        keySelectionManager = keySelectionManager
+        keySelectionManager = keySelectionManager,
+        preferencesRepository = preferencesRepository
     )
 
     val terminalHistoryStore: RoomTerminalHistoryStore = RoomTerminalHistoryStore(db)
@@ -130,7 +135,7 @@ class AtonRepository(
         )
 
     val agentRunManager: AgentRunManager = AgentRunManager(
-        store = RoomAgentStore(db),
+        store = RoomAgentStore(db, preferencesRepository),
         secretRetriever = { keyId -> keyStore.retrieveSecret(keyId) },
         adapterRegistry = adapterRegistry,
         storageResolver = { projectId -> resolveProjectStorage(projectId) },
@@ -595,6 +600,58 @@ class AtonRepository(
         deleteProvider(providerId)
     }
 
+    suspend fun disconnectOrDeleteProvider(providerId: String) {
+        val provider = db.providerDao().getById(providerId) ?: return
+        val keys = db.apiKeyMetadataDao().observeForProvider(providerId).first()
+        keys.forEach { keyStore.deleteSecret(it.id) }
+        db.apiKeyMetadataDao().deleteForProvider(providerId)
+        db.providerConnectionDao().deleteForProvider(providerId)
+        if (provider.isCustom || providerId.startsWith("custom_")) {
+            db.providerDao().deleteById(providerId)
+        } else {
+            db.providerDao().upsert(
+                provider.copy(
+                    isEnabled = false,
+                    connectionStatus = ConnectionStatus.UNCONFIGURED.name,
+                    lastTestedAt = null
+                )
+            )
+        }
+    }
+
+    suspend fun resetAllKeyLimitFlags(): Int {
+        val allKeys = db.apiKeyMetadataDao().observeAll().first()
+        var resetCount = 0
+        allKeys.forEach { key ->
+            val needsReset = key.cooldownUntilMs > 0L ||
+                key.failureCount > 0 ||
+                key.lastError != null ||
+                key.lastErrorType != null ||
+                key.connectionStatus == ConnectionStatus.RATE_LIMITED.name ||
+                key.connectionStatus == ConnectionStatus.QUOTA_EXCEEDED.name ||
+                key.connectionStatus == ConnectionStatus.ERROR.name ||
+                key.connectionStatus == ConnectionStatus.NETWORK_ERROR.name
+            if (needsReset) {
+                resetCount++
+                val restoredStatus = if (key.connectionStatus == ConnectionStatus.INVALID_API_KEY.name) {
+                    key.connectionStatus
+                } else {
+                    ConnectionStatus.CONFIGURED.name
+                }
+                db.apiKeyMetadataDao().upsert(
+                    key.copy(
+                        cooldownUntilMs = 0L,
+                        failureCount = 0,
+                        lastError = null,
+                        lastErrorType = null,
+                        connectionStatus = restoredStatus
+                    )
+                )
+            }
+        }
+        return resetCount
+    }
+
     suspend fun addApiKey(providerId: String, label: String, rawKey: String, isDefault: Boolean = false) {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) return
@@ -946,6 +1003,198 @@ class AtonRepository(
     suspend fun deleteModel(modelId: String) {
         db.modelDao().deleteById(modelId)
     }
+
+    suspend fun discoverUnsavedEndpointModels(
+        baseUrl: String,
+        protocol: ApiProtocol,
+        rawApiKey: String,
+        allowInsecureHttp: Boolean
+    ): Result<List<DiscoveredModel>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val endpointCheck = ProviderValidator.validateEndpoint(baseUrl, allowInsecureHttpForRemote = allowInsecureHttp)
+            require(endpointCheck.isValid) { endpointCheck.errorMessage ?: "Invalid endpoint URL." }
+            val probe = ProviderEntity(
+                id = "probe_models",
+                name = "Probe",
+                category = "Custom",
+                baseUrl = endpointCheck.normalizedUrl,
+                protocol = protocol.name,
+                isEnabled = true,
+                isCustom = true,
+                isLocal = endpointCheck.isLocalHost,
+                supportsModelDiscovery = true,
+                allowInsecureHttp = allowInsecureHttp
+            )
+            val adapter = adapterRegistry.adapterFor(probe)
+                ?: throw ProviderException(ProviderError(ProviderErrorType.UNSUPPORTED_PROTOCOL, "Unsupported protocol: ${protocol.label}"))
+            adapter.discoverModels(probe, rawApiKey.trim().takeIf { it.isNotEmpty() }).getOrThrow()
+        }
+    }
+
+    suspend fun upsertCustomOrEditedProvider(
+        existingId: String?,
+        presetId: String?,
+        name: String,
+        baseUrl: String,
+        protocol: ApiProtocol,
+        modelIdsCsv: String,
+        rawApiKey: String,
+        allowInsecureHttp: Boolean
+    ): Result<ProviderEntity> = withContext(Dispatchers.IO) {
+        val modelIds = modelIdsCsv
+            .split(',', '\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val firstModel = modelIds.firstOrNull().orEmpty()
+        val existingProvider = existingId?.let { db.providerDao().getById(it) }
+        val effectivePresetId = presetId ?: when {
+            existingProvider != null && !existingProvider.isCustom -> existingProvider.id
+            protocol == ApiProtocol.ANTHROPIC_MESSAGES -> ProviderCatalog.CUSTOM_ANTHROPIC_PRESET_ID
+            else -> ProviderCatalog.CUSTOM_OPENAI_PRESET_ID
+        }
+        val savedResult = upsertProviderFromForm(
+            existingId = existingId,
+            presetId = effectivePresetId,
+            name = name,
+            baseUrl = baseUrl,
+            protocol = protocol,
+            defaultModelId = firstModel.ifBlank { existingProvider?.defaultModelId.orEmpty() },
+            customModelId = firstModel,
+            customHeadersInput = existingProvider?.customHeadersJson.orEmpty(),
+            allowInsecureHttp = allowInsecureHttp,
+            supportsStreaming = existingProvider?.supportsStreaming ?: true,
+            supportsToolCalling = existingProvider?.supportsToolCalling ?: true,
+            rawApiKey = rawApiKey
+        )
+        savedResult.mapCatching { saved ->
+            if (!saved.isEnabled) {
+                db.providerDao().upsert(saved.copy(isEnabled = true))
+            }
+            if (modelIds.isNotEmpty()) {
+                modelIds.forEachIndexed { idx, mid ->
+                    addManualModel(saved.id, mid, setAsDefault = idx == 0)
+                }
+            }
+            db.providerDao().getById(saved.id) ?: saved
+        }
+    }
+
+    @Serializable
+    data class ProviderBackupEntry(
+        val id: String,
+        val name: String,
+        val baseUrl: String,
+        val protocol: String,
+        val defaultModelId: String = "",
+        val customModelId: String = "",
+        val isEnabled: Boolean = true,
+        val isCustom: Boolean = false,
+        val isLocal: Boolean = false,
+        val allowInsecureHttp: Boolean = false,
+        val modelIds: List<String> = emptyList(),
+        val maskedKeyPreviews: List<String> = emptyList(),
+        val apiKeys: List<String> = emptyList()
+    )
+
+    @Serializable
+    data class ProvidersBackupPayload(
+        val app: String = "ATON CODE",
+        val version: Int = 1,
+        val exportedAtMs: Long = System.currentTimeMillis(),
+        val providers: List<ProviderBackupEntry> = emptyList(),
+        val fallbackOrder: List<FallbackModelTarget> = emptyList()
+    )
+
+    private val backupJson = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    suspend fun buildProvidersBackupJson(fallbackOrder: List<FallbackModelTarget>): String = withContext(Dispatchers.IO) {
+        val allProviders = db.providerDao().observeAll().first()
+        val allKeys = db.apiKeyMetadataDao().observeAll().first()
+        val allModels = db.modelDao().observeAll().first()
+        val keysByProvider = allKeys.groupBy { it.providerId }
+        val modelsByProvider = allModels.groupBy { it.providerId }
+
+        val connected = allProviders.filter { p ->
+            val pKeys = keysByProvider[p.id].orEmpty()
+            pKeys.isNotEmpty() || p.isCustom || (p.isLocal && p.connectionStatus != ConnectionStatus.UNCONFIGURED.name)
+        }
+        val entries = connected.map { p ->
+            val pKeys = keysByProvider[p.id].orEmpty()
+            val pModels = modelsByProvider[p.id].orEmpty().map { it.modelId }.distinct()
+            ProviderBackupEntry(
+                id = p.id,
+                name = p.name,
+                baseUrl = p.baseUrl,
+                protocol = p.protocol,
+                defaultModelId = p.defaultModelId,
+                customModelId = p.customModelId,
+                isEnabled = p.isEnabled,
+                isCustom = p.isCustom,
+                isLocal = p.isLocal,
+                allowInsecureHttp = p.allowInsecureHttp,
+                modelIds = pModels,
+                maskedKeyPreviews = pKeys.map { it.maskedPreview }
+            )
+        }
+        backupJson.encodeToString(
+            ProvidersBackupPayload(
+                providers = entries,
+                fallbackOrder = fallbackOrder
+            )
+        )
+    }
+
+    suspend fun importProvidersBackupJson(rawJson: String): Result<Pair<Int, List<FallbackModelTarget>>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = backupJson.decodeFromString<ProvidersBackupPayload>(rawJson)
+                var importedCount = 0
+                payload.providers.forEach { entry ->
+                    val protocol = runCatching { ApiProtocol.valueOf(entry.protocol) }
+                        .getOrDefault(ApiProtocol.OPENAI_CHAT_COMPLETIONS)
+                    val preset = ProviderCatalog.findPreset(entry.id)
+                    val targetId = if (preset != null && !preset.isCustom) preset.id else entry.id.ifBlank {
+                        "custom_${UUID.randomUUID().toString().take(8)}"
+                    }
+                    val existing = db.providerDao().getById(targetId)
+                    val entity = ProviderEntity(
+                        id = targetId,
+                        name = entry.name.ifBlank { existing?.name ?: "Imported Provider" },
+                        category = existing?.category ?: preset?.category ?: "Custom",
+                        baseUrl = entry.baseUrl.ifBlank { existing?.baseUrl.orEmpty() },
+                        protocol = protocol.name,
+                        defaultModelId = entry.defaultModelId,
+                        customModelId = entry.customModelId,
+                        isEnabled = entry.isEnabled,
+                        isCustom = entry.isCustom || preset == null || preset.isCustom,
+                        isLocal = entry.isLocal,
+                        supportsModelDiscovery = existing?.supportsModelDiscovery ?: preset?.supportsModelDiscovery ?: true,
+                        supportsStreaming = existing?.supportsStreaming ?: true,
+                        supportsToolCalling = existing?.supportsToolCalling ?: true,
+                        allowInsecureHttp = entry.allowInsecureHttp,
+                        connectionStatus = if (entry.apiKeys.isNotEmpty() || entry.isLocal) {
+                            ConnectionStatus.CONFIGURED.name
+                        } else {
+                            existing?.connectionStatus ?: ConnectionStatus.CONFIGURED.name
+                        }
+                    )
+                    db.providerDao().upsert(entity)
+                    entry.apiKeys.filter { it.isNotBlank() }.forEachIndexed { idx, rawKey ->
+                        addApiKey(targetId, if (idx == 0) "Primary Key" else "Backup Key ${idx + 1}", rawKey, isDefault = idx == 0)
+                    }
+                    entry.modelIds.filter { it.isNotBlank() }.forEachIndexed { idx, modelId ->
+                        addManualModel(targetId, modelId, setAsDefault = idx == 0)
+                    }
+                    importedCount++
+                }
+                importedCount to payload.fallbackOrder
+            }
+        }
 
     // Permissions, Commands, Skills, MCP, Background Tasks
     val permissionRules: Flow<List<PermissionRuleEntity>> = db.permissionRuleDao().observeAll()

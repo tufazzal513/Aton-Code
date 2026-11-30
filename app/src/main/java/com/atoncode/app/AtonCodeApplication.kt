@@ -22,11 +22,25 @@ class AppContainer(application: Application) {
     val database: AtonDatabase = AtonDatabase.getInstance(application)
     val secureKeyStore: SecureKeyStore = SecureKeyStore(application)
     val projectFileManager: ProjectFileManager = ProjectFileManager(application)
+    private val voiceCompletionFlag = java.util.concurrent.atomic.AtomicBoolean(false)
     val preferencesRepository: UserPreferencesRepository = UserPreferencesRepository(application)
+    private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        containerScope.launch {
+            preferencesRepository.preferencesFlow.collect { prefs ->
+                voiceCompletionFlag.set(prefs.voiceCompletionEnabled)
+            }
+        }
+    }
+
     val streamingHttpClient: StreamingHttpClient = StreamingHttpClient()
     val providerAdapterRegistry: ProviderAdapterRegistry = ProviderAdapterRegistry(streamingHttpClient)
     val apiKeySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager()
-    val backgroundPlatformBridge: AndroidBackgroundPlatformBridge = AndroidBackgroundPlatformBridge(application)
+    val backgroundPlatformBridge: AndroidBackgroundPlatformBridge = AndroidBackgroundPlatformBridge(
+        context = application,
+        shouldSpeakCompletion = { voiceCompletionFlag.get() }
+    )
     val repository: AtonRepository = AtonRepository(
         db = database,
         keyStore = secureKeyStore,

@@ -52,8 +52,8 @@ fun MarkdownRenderer(
     val atonColors = LocalAtonColors.current
     val uriHandler = LocalUriHandler.current
     val primaryColor = MaterialTheme.colorScheme.primary
-    val codeBg = Color(0xFF1B2A40)
-    val codeColor = Color(0xFF64B5F6)
+    val codeBg = if (atonColors.isDark) Color(0xFF1B2A40) else MaterialTheme.colorScheme.primaryContainer
+    val codeColor = if (atonColors.isDark) Color(0xFF64B5F6) else MaterialTheme.colorScheme.onPrimaryContainer
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -124,6 +124,7 @@ fun MarkdownRenderer(
                                     ),
                                     linkColor = primaryColor,
                                     inlineCodeBg = codeBg,
+                                    inlineCodeColor = codeColor,
                                     onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } }
                                 )
                             }
@@ -143,7 +144,7 @@ fun MarkdownRenderer(
                                     text = item.marker,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (item.marker == "•") Color(0xFF94A3B8) else primaryColor
+                                        color = if (item.marker == "•") MaterialTheme.colorScheme.onSurfaceVariant else primaryColor
                                     ),
                                     modifier = Modifier.widthIn(min = 18.dp)
                                 )
@@ -152,8 +153,8 @@ fun MarkdownRenderer(
                                     text = item.text,
                                     style = MaterialTheme.typography.bodyMedium.copy(color = textColor),
                                     linkColor = primaryColor,
-                                    inlineCodeBg = Color(0xFF1B2A40),
-                                    inlineCodeColor = Color(0xFF64B5F6),
+                                    inlineCodeBg = codeBg,
+                                    inlineCodeColor = codeColor,
                                     onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -169,6 +170,7 @@ fun MarkdownRenderer(
                         textColor = textColor,
                         linkColor = primaryColor,
                         inlineCodeBg = codeBg,
+                        inlineCodeColor = codeColor,
                         onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } }
                     )
                 }
@@ -231,6 +233,7 @@ private fun MarkdownTable(
     textColor: Color,
     linkColor: Color,
     inlineCodeBg: Color,
+    inlineCodeColor: Color,
     onOpenUrl: (String) -> Unit
 ) {
     val atonColors = LocalAtonColors.current
@@ -258,7 +261,7 @@ private fun MarkdownTable(
                 for (c in 0 until columnCount) {
                     val cellText = headers.getOrNull(c).orEmpty()
                     Text(
-                        text = buildAnnotatedMarkdownString(cellText, linkColor, inlineCodeBg),
+                        text = buildAnnotatedMarkdownString(cellText, linkColor, inlineCodeBg, inlineCodeColor),
                         style = MaterialTheme.typography.labelMedium.copy(
                             color = textColor,
                             fontWeight = FontWeight.SemiBold
@@ -285,6 +288,7 @@ private fun MarkdownTable(
                             style = MaterialTheme.typography.bodySmall.copy(color = textColor),
                             linkColor = linkColor,
                             inlineCodeBg = inlineCodeBg,
+                            inlineCodeColor = inlineCodeColor,
                             onOpenUrl = onOpenUrl,
                             modifier = Modifier.widthIn(min = 84.dp, max = 220.dp)
                         )

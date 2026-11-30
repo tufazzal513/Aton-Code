@@ -2,7 +2,7 @@ package com.atoncode.app.core.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Dark Palette (Default — Clozed Code inspired obsidian developer aesthetic)
+// Dark Palette (Default — ATON CODE obsidian developer aesthetic)
 val AtonDarkBackground = Color(0xFF0B0E14)
 val AtonDarkSurface = Color(0xFF11161F)
 val AtonDarkSurfaceElevated = Color(0xFF171D28)

@@ -65,6 +65,21 @@ class Phase7CustomCommandsTest {
     }
 
     @Test
+    fun `template parser expands dollar placeholders in single pass without recursive injection`() {
+        val template = "Inspect \$1 with \$2 from all: \$ARGUMENTS"
+        val placeholders = CommandTemplateParser.extractPlaceholders(template)
+        assertEquals(listOf("1", "2", "arguments"), placeholders)
+
+        val expanded = CommandTemplateParser.expand(
+            template = template,
+            rawArgs = "Main.kt \$ARGUMENTS extra",
+            projectName = "AtonApp",
+            agentModeLabel = "Build"
+        )
+        assertEquals("Inspect Main.kt with \$ARGUMENTS from all: Main.kt \$ARGUMENTS extra", expanded)
+    }
+
+    @Test
     fun `executor handles enabled match disabled command rejection and unknown slash fallback`() = runBlocking {
         val enabledCmd = CustomCommandEntity(
             id = "cmd_review",

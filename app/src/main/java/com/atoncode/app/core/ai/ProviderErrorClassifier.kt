@@ -39,6 +39,7 @@ object ProviderErrorClassifier {
                 lower.contains("expired") -> ProviderErrorType.EXPIRED_API_KEY
                 else -> ProviderErrorType.INVALID_API_KEY
             }
+            402 -> ProviderErrorType.QUOTA_EXCEEDED
             403 -> when {
                 lower.contains("quota") || lower.contains("billing") || lower.contains("insufficient") ->
                     ProviderErrorType.QUOTA_EXCEEDED
@@ -47,6 +48,8 @@ object ProviderErrorClassifier {
                 else -> ProviderErrorType.FORBIDDEN
             }
             404 -> when {
+                lower.contains("quota") || lower.contains("insufficient") -> ProviderErrorType.QUOTA_EXCEEDED
+                lower.contains("rate limit") || lower.contains("rate_limit") -> ProviderErrorType.RATE_LIMITED
                 isModelDiscoveryRequest -> ProviderErrorType.ENDPOINT_ERROR
                 lower.contains("model") -> ProviderErrorType.MODEL_UNAVAILABLE
                 else -> ProviderErrorType.ENDPOINT_ERROR
@@ -54,14 +57,22 @@ object ProviderErrorClassifier {
             408 -> ProviderErrorType.TIMEOUT
             413 -> ProviderErrorType.PAYLOAD_TOO_LARGE
             429 -> when {
-                lower.contains("insufficient_quota") ||
+                lower.contains("insufficient") ||
                     lower.contains("quota") ||
                     lower.contains("credit") ||
                     lower.contains("billing") -> ProviderErrorType.QUOTA_EXCEEDED
                 else -> ProviderErrorType.RATE_LIMITED
             }
-            500, 502, 503, 504 -> ProviderErrorType.SERVER_ERROR
-            else -> ProviderErrorType.UNKNOWN
+            500, 502, 503, 504 -> when {
+                lower.contains("quota") || lower.contains("insufficient") -> ProviderErrorType.QUOTA_EXCEEDED
+                lower.contains("rate limit") || lower.contains("rate_limit") -> ProviderErrorType.RATE_LIMITED
+                else -> ProviderErrorType.SERVER_ERROR
+            }
+            else -> when {
+                lower.contains("quota") || lower.contains("insufficient") -> ProviderErrorType.QUOTA_EXCEEDED
+                lower.contains("rate limit") || lower.contains("rate_limit") -> ProviderErrorType.RATE_LIMITED
+                else -> ProviderErrorType.UNKNOWN
+            }
         }
 
         val detail = if (parsedMsg.isNotBlank()) " $parsedMsg" else ""
@@ -76,7 +87,7 @@ object ProviderErrorClassifier {
             ProviderErrorType.PAYLOAD_TOO_LARGE -> "Prompt or context exceeded provider payload limit (HTTP 413).$detail"
             ProviderErrorType.RATE_LIMITED -> {
                 val waitHint = retryAfter?.let { " Retry after ${it}s." } ?: ""
-                "Rate limit reached (HTTP 429).$waitHint$detail"
+                "Rate limit reached (HTTP $httpCode).$waitHint$detail"
             }
             ProviderErrorType.QUOTA_EXCEEDED -> "Provider quota or billing limit exceeded (HTTP $httpCode).$detail"
             ProviderErrorType.TEMPORARY_RESTRICTION -> "Temporary provider restriction on this key (HTTP $httpCode).$detail"
@@ -95,13 +106,18 @@ object ProviderErrorClassifier {
     }
 
     fun classifyThrowable(t: Throwable): ProviderError {
+        val rawLower = t.message.orEmpty().lowercase()
         val type = when (t) {
             is SocketTimeoutException, is InterruptedIOException -> ProviderErrorType.TIMEOUT
             is UnknownHostException -> ProviderErrorType.DNS_ERROR
             is SSLException -> ProviderErrorType.SSL_ERROR
             is SerializationException -> ProviderErrorType.MALFORMED_JSON
             is IllegalArgumentException -> ProviderErrorType.ENDPOINT_ERROR
-            else -> ProviderErrorType.NETWORK_ERROR
+            else -> when {
+                rawLower.contains("quota") || rawLower.contains("insufficient") -> ProviderErrorType.QUOTA_EXCEEDED
+                rawLower.contains("rate limit") || rawLower.contains("rate_limit") -> ProviderErrorType.RATE_LIMITED
+                else -> ProviderErrorType.NETWORK_ERROR
+            }
         }
         val msg = when (type) {
             ProviderErrorType.TIMEOUT -> "Connection timed out while waiting for the provider (no data received in time). Slow or self-hosted servers may need a smaller prompt."

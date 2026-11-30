@@ -241,7 +241,7 @@ fun ChatMessageItem(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF0D131F))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .border(BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
@@ -280,7 +280,7 @@ fun ChatMessageItem(
                         Text(
                             text = message.modelId,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF64748B)
+                            color = atonColors.mutedText
                         )
                     }
 
@@ -294,13 +294,13 @@ fun ChatMessageItem(
                             Icon(
                                 imageVector = Icons.Rounded.Warning,
                                 contentDescription = null,
-                                tint = Color(0xFFFFB74D),
+                                tint = atonColors.warning,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = notice,
                                 style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
-                                color = Color(0xFFFFB74D)
+                                color = atonColors.warning
                             )
                         }
                     }
@@ -315,7 +315,7 @@ fun ChatMessageItem(
                     ) {
                         if (canContinue) {
                             TextButton(
-                                onClick = onContinue!!,
+                                onClick = onContinue,
                                 modifier = Modifier.testTag("continue_message_${message.id}")
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -383,7 +383,7 @@ fun ChatMessageItem(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF0D131F))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .border(BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
@@ -398,8 +398,8 @@ fun ChatMessageItem(
                     if (reasoningToShow.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF0F1523),
-                            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, atonColors.subtleBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -417,19 +417,19 @@ fun ChatMessageItem(
                                         Icon(
                                             imageVector = Icons.Rounded.Info,
                                             contentDescription = null,
-                                            tint = Color(0xFF94A3B8),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Text(
                                             text = "Thinking",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = Color(0xFF94A3B8)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Icon(
                                         imageVector = if (showReasoning) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = if (showReasoning) "Collapse" else "Expand",
-                                        tint = Color(0xFF94A3B8),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -437,7 +437,7 @@ fun ChatMessageItem(
                                     Text(
                                         text = reasoningToShow,
                                         style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
-                                        color = Color(0xFF94A3B8),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
                                     )
                                 }
@@ -530,7 +530,7 @@ fun ChatMessageItem(
                         Text(
                             text = message.modelId,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF64748B)
+                            color = atonColors.mutedText
                         )
                     }
 
@@ -543,13 +543,13 @@ fun ChatMessageItem(
                             Icon(
                                 imageVector = Icons.Rounded.Warning,
                                 contentDescription = null,
-                                tint = Color(0xFFFFB74D),
+                                tint = atonColors.warning,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = notice,
                                 style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
-                                color = Color(0xFFFFB74D)
+                                color = atonColors.warning
                             )
                         }
                     }
@@ -583,7 +583,7 @@ fun ChatMessageItem(
                             ) {
                                 if (canContinue) {
                                     TextButton(
-                                        onClick = onContinue!!,
+                                        onClick = onContinue,
                                         modifier = Modifier.testTag("continue_message_${message.id}")
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))

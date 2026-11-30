@@ -2,6 +2,8 @@ package com.atoncode.app.core.ai
 
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.domain.model.ConnectionStatus
+import java.time.Instant
+import java.time.ZoneId
 
 data class KeySelectionOutcome(
     val selectedKey: ApiKeyMetadataEntity?,
@@ -13,15 +15,46 @@ data class KeySelectionOutcome(
  * Pure-Kotlin API key selection and automatic fallback manager.
  *
  * Rules:
- * - Only operates within a single provider (never switches to an unrelated provider).
  * - Respects manual/preferred key selection when healthy.
- * - Tracks temporary failure cooldowns (including Retry-After headers) and failure counts.
- * - Never falls back on invalid/expired credentials (401/403 auth failures).
+ * - Flags rate-limited / quota-exhausted keys until the next local day.
+ * - Never falls back on invalid/expired credentials (401/400 failures).
  * - Prevents infinite retries via attemptedKeyIds.
  */
 class ApiKeySelectionManager(
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val zoneId: () -> ZoneId = { ZoneId.systemDefault() }
 ) {
+    fun nextLocalMidnightMs(fromMs: Long = clockMs()): Long {
+        val zone = zoneId()
+        return Instant.ofEpochMilli(fromMs)
+            .atZone(zone)
+            .toLocalDate()
+            .plusDays(1)
+            .atStartOfDay(zone)
+            .toInstant()
+            .toEpochMilli()
+    }
+
+    fun formatShortKeyMask(failedKey: ApiKeyMetadataEntity?, rawKey: String? = null): String {
+        val secret = rawKey?.trim().orEmpty()
+        if (secret.length > 7) {
+            return "${secret.take(3)}...${secret.takeLast(4)}"
+        }
+        if (secret.isNotEmpty()) return "***"
+        val preview = failedKey?.maskedPreview?.trim().orEmpty()
+        if (preview.isEmpty()) return "no-key"
+        return preview.replace("••••", "...")
+    }
+
+    fun formatSwitchNotice(
+        providerName: String,
+        failedKey: ApiKeyMetadataEntity?,
+        rawFailedKey: String? = null
+    ): String {
+        val mask = formatShortKeyMask(failedKey, rawFailedKey)
+        return "$providerName ($mask) reached its limit - switched to the next key"
+    }
+
     fun selectInitialKey(
         keys: List<ApiKeyMetadataEntity>,
         preferredKeyId: String? = null,
@@ -58,7 +91,9 @@ class ApiKeySelectionManager(
         failedKey: ApiKeyMetadataEntity,
         error: ProviderError,
         autoFallbackEnabled: Boolean,
-        attemptedKeyIds: Set<String>
+        attemptedKeyIds: Set<String>,
+        providerName: String? = null,
+        rawFailedKey: String? = null
     ): KeySelectionOutcome {
         if (!autoFallbackEnabled) {
             return KeySelectionOutcome(
@@ -66,7 +101,7 @@ class ApiKeySelectionManager(
                 blockedReason = "Automatic key fallback is disabled (${error.message})."
             )
         }
-        if (!error.isEligibleForKeyFallback) {
+        if (!error.isLimitOrQuotaError()) {
             return KeySelectionOutcome(
                 selectedKey = null,
                 blockedReason = "Fallback skipped for non-retryable error (${error.type.userTitle}): ${error.message}"
@@ -86,7 +121,11 @@ class ApiKeySelectionManager(
             )
         }
 
-        val notice = "${failedKey.label} (${failedKey.maskedPreview}) reached its limit - switched to the next key"
+        val notice = if (!providerName.isNullOrBlank()) {
+            formatSwitchNotice(providerName, failedKey, rawFailedKey)
+        } else {
+            "${failedKey.label} (${failedKey.maskedPreview}) reached its limit - switched to ${next.selectedKey.label} (${next.selectedKey.maskedPreview})"
+        }
 
         return KeySelectionOutcome(
             selectedKey = next.selectedKey,
@@ -100,21 +139,14 @@ class ApiKeySelectionManager(
     ): ApiKeyMetadataEntity {
         val now = clockMs()
         val newFailures = key.failureCount + 1
-        val cooldownSeconds = when {
-            !error.isEligibleForKeyFallback -> 0L
-            error.retryAfterSeconds != null -> error.retryAfterSeconds
-            else -> when (newFailures) {
-                1 -> 30L
-                2 -> 60L
-                else -> 180L
-            }
-        }
+        val isLimitError = error.isLimitOrQuotaError()
+        val cooldownUntil = if (isLimitError) nextLocalMidnightMs(now) else 0L
         return key.copy(
             connectionStatus = error.type.connectionStatus.name,
             lastError = error.message,
             lastErrorType = error.type.name,
             failureCount = newFailures,
-            cooldownUntilMs = if (cooldownSeconds > 0L) now + cooldownSeconds * 1000L else 0L
+            cooldownUntilMs = cooldownUntil
         )
     }
 

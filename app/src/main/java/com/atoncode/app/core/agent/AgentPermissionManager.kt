@@ -33,9 +33,22 @@ class AgentPermissionManager(
     private val gitHubPermissionManager: com.atoncode.app.core.github.GitHubPermissionManager? = null,
     private val gitHubPermissionModeProvider: suspend () -> com.atoncode.app.core.github.GitHubPermissionMode = {
         com.atoncode.app.core.github.GitHubPermissionMode.ASK_EVERY_TIME
-    }
+    },
+    private val projectRulesProvider: suspend (String?) -> List<PermissionRuleEntity> = { emptyList() }
 ) {
     companion object {
+        const val DENIED_BY_RULE_MESSAGE = "Denied by permission rule"
+
+        val SUPPORTED_WILDCARD_KEYS = setOf(
+            "shell",
+            "edit",
+            "read",
+            "webfetch",
+            "websearch",
+            "mcp",
+            "external_directory"
+        )
+
         private val SENSITIVE_EXACT_NAMES = setOf(
             ".env",
             ".env.local",
@@ -64,6 +77,84 @@ class AgentPermissionManager(
             if (fileName.contains("keystore") || fileName.contains("credential")) return true
             return false
         }
+
+        fun extractWildcardRule(rule: PermissionRuleEntity): Pair<String, String>? {
+            val scope = rule.scope.trim()
+            val colonIdx = scope.indexOf(':')
+            if (colonIdx > 0) {
+                val key = scope.substring(0, colonIdx).trim().lowercase()
+                val pat = scope.substring(colonIdx + 1).trim()
+                if (key in SUPPORTED_WILDCARD_KEYS && pat.isNotEmpty()) {
+                    return key to pat
+                }
+            }
+            val catLower = rule.category.trim().lowercase()
+            if (catLower in SUPPORTED_WILDCARD_KEYS && scope.isNotEmpty()) {
+                return catLower to scope
+            }
+            return null
+        }
+
+        fun matchesWildcard(pattern: String, candidate: String, isPath: Boolean): Boolean {
+            val cleanPattern = pattern.trim().let { if (isPath) it.replace('\\', '/').removePrefix("./") else it }
+            val cleanCandidate = candidate.trim().let { if (isPath) it.replace('\\', '/').removePrefix("./") else it }
+            if (cleanPattern.isEmpty()) return false
+            if (cleanPattern == "*" || cleanPattern == "**") return true
+
+            val hasSlash = '/' in cleanPattern
+            val regex = globToRegex(cleanPattern, crossSlashSingleStar = !isPath)
+            if (regex.matches(cleanCandidate)) return true
+            if (isPath && !hasSlash) {
+                val baseName = cleanCandidate.substringAfterLast('/')
+                if (regex.matches(baseName)) return true
+            }
+            return false
+        }
+
+        private fun globToRegex(pattern: String, crossSlashSingleStar: Boolean): Regex {
+            val sb = StringBuilder("^")
+            var i = 0
+            while (i < pattern.length) {
+                when {
+                    pattern.startsWith("/**/", i) -> {
+                        sb.append("(?:/|/.*/)")
+                        i += 4
+                    }
+                    pattern.startsWith("**", i) -> {
+                        sb.append(".*")
+                        i += 2
+                    }
+                    pattern[i] == '*' -> {
+                        sb.append(if (crossSlashSingleStar) ".*" else "[^/]*")
+                        i++
+                    }
+                    pattern[i] == '?' -> {
+                        sb.append(if (crossSlashSingleStar) "." else "[^/]")
+                        i++
+                    }
+                    else -> {
+                        sb.append(Regex.escape(pattern[i].toString()))
+                        i++
+                    }
+                }
+            }
+            sb.append("$")
+            return Regex(sb.toString())
+        }
+
+        fun findLastMatchingWildcardRule(
+            rules: List<PermissionRuleEntity>,
+            toolKey: String,
+            candidates: List<String>,
+            isPath: Boolean
+        ): PermissionRuleEntity? {
+            if (candidates.isEmpty()) return null
+            val targetKey = toolKey.lowercase()
+            return rules.lastOrNull { rule ->
+                val (ruleKey, pattern) = extractWildcardRule(rule) ?: return@lastOrNull false
+                ruleKey == targetKey && candidates.any { cand -> matchesWildcard(pattern, cand, isPath) }
+            }
+        }
     }
 
     suspend fun evaluate(
@@ -73,18 +164,57 @@ class AgentPermissionManager(
         permissionMode: PermissionMode,
         projectId: String?,
         sessionApprovedCategories: Set<PermissionCategory> = emptySet(),
-        mutatedFilesInTaskCount: Int = 0
+        mutatedFilesInTaskCount: Int = 0,
+        commandText: String? = null
     ): PermissionEvaluation {
         val kind = tool.operationKind
         val category = kind.defaultCategory
+        val combinedRules = rulesProvider() + projectRulesProvider(projectId)
 
-        // 1. Terminal command execution is disabled in Phase 5 regardless of rules.
+        // 1. Shell command execution rules & legacy Phase 5 command lock
         if (kind == ToolOperationKind.COMMAND || category == PermissionCategory.EXECUTE_COMMANDS) {
-            return PermissionEvaluation(
-                outcome = PermissionCheckOutcome.DENY,
-                category = category,
-                reason = "Command execution is disabled until Phase 6."
-            )
+            val shellCandidates = (listOfNotNull(commandText?.trim()?.takeIf { it.isNotEmpty() }) + targetPaths).distinct()
+            val shellRule = findLastMatchingWildcardRule(combinedRules, "shell", shellCandidates, isPath = false)
+            if (shellRule != null) {
+                if (agentMode == AgentMode.PLAN) {
+                    return PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.DENY,
+                        category = category,
+                        reason = "Plan Mode is read-only and cannot execute mutating actions (${tool.name})."
+                    )
+                }
+                return when (shellRule.decision) {
+                    PermissionDecision.DENY.name -> PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.DENY,
+                        category = category,
+                        reason = DENIED_BY_RULE_MESSAGE
+                    )
+                    PermissionDecision.ALLOW_ONCE.name -> PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                        category = category,
+                        reason = "Shell command requires approval by permission rule."
+                    )
+                    PermissionDecision.ALWAYS_ALLOW.name -> {
+                        if (permissionMode == PermissionMode.ALLOW_READ_ONLY) {
+                            PermissionEvaluation(PermissionCheckOutcome.DENY, category, "Permission mode is Read Only.")
+                        } else {
+                            PermissionEvaluation(PermissionCheckOutcome.ALLOW, category, "Allowed by shell permission rule.")
+                        }
+                    }
+                    else -> PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                        category = category,
+                        reason = "Confirm shell command."
+                    )
+                }
+            }
+            if (shellCandidates.isEmpty()) {
+                return PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.DENY,
+                    category = category,
+                    reason = "Command execution is disabled until Phase 6."
+                )
+            }
         }
 
         // 2. Plan Mode strictly forbids all file modifications, creations, renames, or deletions.
@@ -104,7 +234,8 @@ class AgentPermissionManager(
                 agentMode = agentMode,
                 permissionMode = permissionMode,
                 projectId = projectId,
-                sessionApprovedCategories = sessionApprovedCategories
+                sessionApprovedCategories = sessionApprovedCategories,
+                rules = combinedRules
             )
         }
 
@@ -114,14 +245,49 @@ class AgentPermissionManager(
                 tool = tool,
                 kind = kind,
                 category = category,
+                targetPaths = targetPaths,
                 permissionMode = permissionMode,
                 projectId = projectId,
-                sessionApprovedCategories = sessionApprovedCategories
+                sessionApprovedCategories = sessionApprovedCategories,
+                rules = combinedRules
             )
         }
 
-        // 3. Validate all paths confine cleanly inside the project root.
-        if (targetPaths.any { PathSanitizer.sanitizeRelativePath(it) == null }) {
+        // 3. Check external_directory wildcard rules & confine project paths cleanly inside root.
+        val hasUnsafePath = targetPaths.any { PathSanitizer.sanitizeRelativePath(it) == null }
+        if (hasUnsafePath) {
+            val extRule = findLastMatchingWildcardRule(combinedRules, "external_directory", targetPaths, isPath = true)
+            val hasParentTraversal = targetPaths.any { raw ->
+                raw.replace('\\', '/').split('/').any { it == ".." }
+            }
+            if (extRule != null) {
+                return when (extRule.decision) {
+                    PermissionDecision.DENY.name -> PermissionEvaluation(
+                        outcome = PermissionCheckOutcome.DENY,
+                        category = PermissionCategory.EXTERNAL_FILES,
+                        reason = DENIED_BY_RULE_MESSAGE
+                    )
+                    PermissionDecision.ALLOW_ONCE.name -> if (!hasParentTraversal) {
+                        PermissionEvaluation(
+                            outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                            category = PermissionCategory.EXTERNAL_FILES,
+                            reason = "External directory access requires approval by permission rule."
+                        )
+                    } else {
+                        PermissionEvaluation(PermissionCheckOutcome.DENY, PermissionCategory.EXTERNAL_FILES, "Blocked unsafe path outside active project root.")
+                    }
+                    PermissionDecision.ALWAYS_ALLOW.name -> if (!hasParentTraversal && (permissionMode != PermissionMode.ALLOW_READ_ONLY || !kind.isMutating)) {
+                        PermissionEvaluation(
+                            outcome = PermissionCheckOutcome.ALLOW,
+                            category = PermissionCategory.EXTERNAL_FILES,
+                            reason = "External directory allowed by permission rule."
+                        )
+                    } else {
+                        PermissionEvaluation(PermissionCheckOutcome.DENY, PermissionCategory.EXTERNAL_FILES, "Blocked unsafe path outside active project root.")
+                    }
+                    else -> PermissionEvaluation(PermissionCheckOutcome.DENY, PermissionCategory.EXTERNAL_FILES, "Blocked unsafe path outside active project root.")
+                }
+            }
             return PermissionEvaluation(
                 outcome = PermissionCheckOutcome.DENY,
                 category = PermissionCategory.EXTERNAL_FILES,
@@ -141,11 +307,47 @@ class AgentPermissionManager(
             )
         }
 
-        // 5. Consult explicit project-scoped rules first, then global rules (DENY always takes effect).
-        val rules = rulesProvider()
-        val effectiveRule = findEffectiveRule(rules, category, projectId)
+        // 4B. Consult wildcard rules (edit / read) — LAST matching rule wins.
+        val wildcardToolKey = when {
+            kind.isMutating -> "edit"
+            tool.name != "question" -> "read"
+            else -> null
+        }
+        val wildcardRule = if (wildcardToolKey != null && targetPaths.isNotEmpty()) {
+            findLastMatchingWildcardRule(combinedRules, wildcardToolKey, targetPaths, isPath = true)
+        } else {
+            null
+        }
+        if (wildcardRule != null) {
+            when (wildcardRule.decision) {
+                PermissionDecision.DENY.name -> return PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.DENY,
+                    category = category,
+                    reason = DENIED_BY_RULE_MESSAGE,
+                    isSensitivePath = isSensitive,
+                    isBulkOperation = isBulk
+                )
+                PermissionDecision.ALLOW_ONCE.name -> return PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                    category = category,
+                    reason = "Requires approval by permission rule.",
+                    isSensitivePath = isSensitive,
+                    isBulkOperation = isBulk
+                )
+                PermissionDecision.ALWAYS_ALLOW.name -> return PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.ALLOW,
+                    category = category,
+                    reason = "Allowed by permission rule.",
+                    isSensitivePath = isSensitive,
+                    isBulkOperation = isBulk
+                )
+            }
+        }
+
+        // 5. Consult explicit project-scoped category rules first, then global rules (DENY always takes effect).
+        val effectiveRule = findEffectiveRule(combinedRules, category, projectId)
             ?: if (category in setOf(PermissionCategory.CREATE_FILES, PermissionCategory.EDIT_FILES, PermissionCategory.RENAME_FILES)) {
-                findEffectiveRule(rules, PermissionCategory.WRITE_FILES, projectId)
+                findEffectiveRule(combinedRules, PermissionCategory.WRITE_FILES, projectId)
             } else {
                 null
             }
@@ -154,7 +356,7 @@ class AgentPermissionManager(
             return PermissionEvaluation(
                 outcome = PermissionCheckOutcome.DENY,
                 category = category,
-                reason = "${category.label} is explicitly denied by your permission rules.",
+                reason = DENIED_BY_RULE_MESSAGE,
                 isSensitivePath = isSensitive,
                 isBulkOperation = isBulk
             )
@@ -249,13 +451,15 @@ class AgentPermissionManager(
         }
     }
 
-    private suspend fun evaluateExternalTool(
+    private fun evaluateExternalTool(
         tool: AgentTool,
         kind: ToolOperationKind,
         category: PermissionCategory,
+        targetPaths: List<String>,
         permissionMode: PermissionMode,
         projectId: String?,
-        sessionApprovedCategories: Set<PermissionCategory>
+        sessionApprovedCategories: Set<PermissionCategory>,
+        rules: List<PermissionRuleEntity>
     ): PermissionEvaluation {
         if (permissionMode == PermissionMode.ALLOW_READ_ONLY && kind.isMutating) {
             return PermissionEvaluation(
@@ -274,13 +478,53 @@ class AgentPermissionManager(
             )
         }
 
-        val rules = rulesProvider()
+        val wildcardToolKey = when {
+            kind == ToolOperationKind.MCP_READ || kind == ToolOperationKind.MCP_ACTION -> "mcp"
+            tool.name.contains("fetch", ignoreCase = true) -> "webfetch"
+            else -> "websearch"
+        }
+        val candidates = buildList {
+            targetPaths.forEach { path ->
+                add(path)
+                if (path.startsWith("web_search:")) {
+                    add(path.removePrefix("web_search:"))
+                }
+            }
+            if (tool is McpAgentTool) {
+                add(tool.registered.toolName)
+                add(tool.registered.serverName)
+                add(tool.name)
+            } else if (isEmpty()) {
+                add(tool.name)
+            }
+        }.distinct()
+        val wildcardRule = findLastMatchingWildcardRule(rules, wildcardToolKey, candidates, isPath = false)
+        if (wildcardRule != null) {
+            when (wildcardRule.decision) {
+                PermissionDecision.DENY.name -> return PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.DENY,
+                    category = category,
+                    reason = DENIED_BY_RULE_MESSAGE
+                )
+                PermissionDecision.ALLOW_ONCE.name -> return PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.REQUIRE_APPROVAL,
+                    category = category,
+                    reason = "Confirm external ${category.label} call: ${tool.name}."
+                )
+                PermissionDecision.ALWAYS_ALLOW.name -> return PermissionEvaluation(
+                    outcome = PermissionCheckOutcome.ALLOW,
+                    category = category,
+                    reason = "${category.label} allowed by permission rule."
+                )
+            }
+        }
+
         val effectiveRule = findEffectiveRule(rules, category, projectId)
         if (effectiveRule?.decision == PermissionDecision.DENY.name) {
             return PermissionEvaluation(
                 outcome = PermissionCheckOutcome.DENY,
                 category = category,
-                reason = "${category.label} is explicitly denied by your permission rules."
+                reason = DENIED_BY_RULE_MESSAGE
             )
         }
 
@@ -347,7 +591,8 @@ class AgentPermissionManager(
         agentMode: AgentMode,
         permissionMode: PermissionMode,
         projectId: String?,
-        sessionApprovedCategories: Set<PermissionCategory>
+        sessionApprovedCategories: Set<PermissionCategory>,
+        rules: List<PermissionRuleEntity>
     ): PermissionEvaluation {
         val kind = tool.operationKind
         val category = kind.defaultCategory
@@ -370,13 +615,12 @@ class AgentPermissionManager(
             )
         }
 
-        val rules = rulesProvider()
         val effectiveAgentRule = findEffectiveRule(rules, category, projectId)
         if (effectiveAgentRule?.decision == PermissionDecision.DENY.name) {
             return PermissionEvaluation(
                 outcome = PermissionCheckOutcome.DENY,
                 category = category,
-                reason = "${category.label} is denied by agent permission rules."
+                reason = DENIED_BY_RULE_MESSAGE
             )
         }
 
@@ -462,8 +706,8 @@ class AgentPermissionManager(
         projectId: String?
     ): PermissionRuleEntity? {
         if (!projectId.isNullOrBlank()) {
-            rules.firstOrNull { it.scope == projectId && it.category == category.name }?.let { return it }
+            rules.lastOrNull { it.scope == projectId && it.category == category.name }?.let { return it }
         }
-        return rules.firstOrNull { it.scope == "GLOBAL" && it.category == category.name }
+        return rules.lastOrNull { it.scope == "GLOBAL" && it.category == category.name }
     }
 }

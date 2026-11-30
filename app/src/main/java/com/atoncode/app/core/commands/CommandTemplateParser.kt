@@ -7,11 +7,17 @@ package com.atoncode.app.core.commands
  */
 object CommandTemplateParser {
 
-    private val PLACEHOLDER_REGEX = Regex("\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}")
+    private val BRACE_PLACEHOLDER_REGEX = Regex("\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}")
+    private val DOLLAR_PLACEHOLDER_REGEX = Regex("\\$(ARGUMENTS|[1-9][0-9]*)\\b")
+    private val COMBINED_PLACEHOLDER_REGEX = Regex("\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}|\\$(ARGUMENTS|[1-9][0-9]*)\\b")
 
     fun extractPlaceholders(template: String): List<String> =
-        PLACEHOLDER_REGEX.findAll(template)
-            .map { it.groupValues[1].lowercase() }
+        COMBINED_PLACEHOLDER_REGEX.findAll(template)
+            .map { match ->
+                val brace = match.groupValues[1]
+                val dollar = match.groupValues[2]
+                if (brace.isNotEmpty()) brace.lowercase() else dollar.lowercase()
+            }
             .distinct()
             .toList()
 
@@ -25,6 +31,7 @@ object CommandTemplateParser {
         val tokens = if (trimmedArgs.isEmpty()) emptyList() else trimmedArgs.split(Regex("\\s+"))
         val replacements = mutableMapOf(
             "args" to trimmedArgs,
+            "arguments" to trimmedArgs,
             "input" to trimmedArgs,
             "project" to (projectName?.takeIf { it.isNotBlank() } ?: "No linked project"),
             "mode" to (agentModeLabel?.takeIf { it.isNotBlank() } ?: "Build")
@@ -33,9 +40,9 @@ object CommandTemplateParser {
             replacements[(idx + 1).toString()] = tok
         }
 
-        val hasArgsPlaceholder = PLACEHOLDER_REGEX.containsMatchIn(template)
-        val substituted = PLACEHOLDER_REGEX.replace(template) { match ->
-            val key = match.groupValues[1].lowercase()
+        val hasArgsPlaceholder = COMBINED_PLACEHOLDER_REGEX.containsMatchIn(template)
+        val substituted = COMBINED_PLACEHOLDER_REGEX.replace(template) { match ->
+            val key = match.groupValues[1].ifEmpty { match.groupValues[2] }.lowercase()
             replacements[key] ?: ""
         }.trim()
 

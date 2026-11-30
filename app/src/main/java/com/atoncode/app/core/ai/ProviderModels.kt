@@ -37,6 +37,16 @@ data class ProviderError(
     val retryAfterSeconds: Long? = null
 ) {
     val isEligibleForKeyFallback: Boolean get() = type.isEligibleForKeyFallback
+
+    fun isLimitOrQuotaError(): Boolean {
+        if (httpCode == 400 || httpCode == 401) return false
+        if (isEligibleForKeyFallback || httpCode == 429 || httpCode == 402) return true
+        val lower = message.lowercase()
+        return lower.contains("quota") ||
+            lower.contains("rate limit") ||
+            lower.contains("rate_limit") ||
+            lower.contains("insufficient")
+    }
 }
 
 data class ProviderCapabilities(

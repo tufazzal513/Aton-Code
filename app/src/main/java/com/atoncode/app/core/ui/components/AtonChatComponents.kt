@@ -145,8 +145,9 @@ fun ToolExecutionCard(
     val isSuccess = execution.status == ToolExecutionStatus.COMPLETED.name ||
         (execution.status != ToolExecutionStatus.FAILED.name && execution.errorMessage.isNullOrBlank())
 
+    val atonColors = LocalAtonColors.current
     val statusIcon = if (isSuccess) Icons.Rounded.Check else Icons.Rounded.Close
-    val statusTint = if (isSuccess) Color(0xFF4CAF50) else Color(0xFFEF5350)
+    val statusTint = if (isSuccess) atonColors.success else MaterialTheme.colorScheme.error
 
     val displayToolName = remember(execution.toolName) {
         formatToolDisplayName(execution.toolName)
@@ -169,8 +170,8 @@ fun ToolExecutionCard(
             .fillMaxWidth()
             .testTag("tool_execution_card_${execution.id}"),
         shape = RoundedCornerShape(8.dp),
-        color = Color(0xFF0F1523),
-        border = BorderStroke(1.dp, Color(0xFF1E293B))
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, atonColors.subtleBorder)
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
@@ -190,14 +191,14 @@ fun ToolExecutionCard(
                     text = displayToolName,
                     fontFamily = JetBrainsMonoFontFamily,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color(0xFF38BDF8)
+                    color = MaterialTheme.colorScheme.secondary
                 )
                 if (targetOrSummary.isNotBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = targetOrSummary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -208,7 +209,7 @@ fun ToolExecutionCard(
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                     contentDescription = if (expanded) "Collapse" else "Expand",
-                    tint = Color(0xFF94A3B8),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -222,19 +223,19 @@ fun ToolExecutionCard(
                         Text(
                             text = "input",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF64748B)
+                            color = atonColors.mutedText
                         )
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFF070B12),
-                            border = BorderStroke(1.dp, Color(0xFF161E2E)),
+                            color = atonColors.codeSurface,
+                            border = BorderStroke(1.dp, atonColors.subtleBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = formattedArgs,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFE2E8F0),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 12.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -248,19 +249,19 @@ fun ToolExecutionCard(
                         Text(
                             text = "output",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF64748B)
+                            color = atonColors.mutedText
                         )
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFF070B12),
-                            border = BorderStroke(1.dp, Color(0xFF161E2E)),
+                            color = atonColors.codeSurface,
+                            border = BorderStroke(1.dp, atonColors.subtleBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = execution.resultText,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFE2E8F0),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 12.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -274,12 +275,12 @@ fun ToolExecutionCard(
                         Text(
                             text = "error",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFEF5350)
+                            color = MaterialTheme.colorScheme.error
                         )
                         Text(
                             text = execution.errorMessage,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFEF5350),
+                            color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     }
@@ -303,14 +304,15 @@ fun QuestionCard(
     modifier: Modifier = Modifier
 ) {
     var customAnswer by remember { mutableStateOf("") }
+    val atonColors = LocalAtonColors.current
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("interactive_question_card"),
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF131D2E),
-        border = BorderStroke(1.dp, Color(0xFF1E2D44))
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, atonColors.subtleBorder)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -319,7 +321,7 @@ fun QuestionCard(
             Text(
                 text = prompt,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             // Selectable option pills
@@ -327,8 +329,8 @@ fun QuestionCard(
                 Surface(
                     onClick = { onSelectOption(option) },
                     shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF1A263D),
-                    border = BorderStroke(1.dp, Color(0xFF2B3A54)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("question_option_${option.take(15).lowercase().replace(" ", "_")}")
@@ -336,7 +338,7 @@ fun QuestionCard(
                     Text(
                         text = option,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFE2E8F0),
+                        color = MaterialTheme.colorScheme.onSurface,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -353,14 +355,14 @@ fun QuestionCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF0F1726),
-                    border = BorderStroke(1.dp, Color(0xFF283854)),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.weight(1f)
                 ) {
                     androidx.compose.foundation.text.BasicTextField(
                         value = customAnswer,
                         onValueChange = { customAnswer = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -371,7 +373,7 @@ fun QuestionCard(
                                 Text(
                                     text = "Your answer…",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFF64748B)
+                                    color = atonColors.mutedText
                                 )
                             }
                             innerTextField()
@@ -389,8 +391,8 @@ fun QuestionCard(
                     enabled = customAnswer.isNotBlank(),
                     shape = RoundedCornerShape(20.dp),
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1D72F2),
-                        contentColor = Color.White
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier
                         .height(44.dp)
@@ -410,7 +412,7 @@ fun QuestionCard(
                 Text(
                     text = "Skip",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color(0xFF38BDF8)
+                    color = MaterialTheme.colorScheme.secondary
                 )
             }
         }
@@ -448,7 +450,7 @@ private fun parseQuestionArguments(raw: String): Pair<String, List<String>> {
     if (trimmed.isEmpty()) return "Question" to emptyList()
     return runCatching {
         val json = kotlinx.serialization.json.Json.parseToJsonElement(trimmed) as? kotlinx.serialization.json.JsonObject
-            ?: return@runCatching "Question" to emptyList()
+            ?: return@runCatching ("Question" to emptyList<String>())
         val question = (json["question"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             ?: (json["prompt"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             ?: (json["header"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull

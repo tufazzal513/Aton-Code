@@ -31,7 +31,8 @@ interface BackgroundPlatformBridge {
 }
 
 class AndroidBackgroundPlatformBridge(
-    private val context: Context
+    private val context: Context,
+    private val shouldSpeakCompletion: () -> Boolean = { false }
 ) : BackgroundPlatformBridge {
 
     override fun canPostNotifications(): Boolean =
@@ -112,6 +113,9 @@ class AndroidBackgroundPlatformBridge(
             title = heading,
             body = body
         )
+        if (task.status == BackgroundTaskStatus.COMPLETED && shouldSpeakCompletion()) {
+            VoiceCompletionHelper.speakCompletionPhrase(context)
+        }
     }
 }
 

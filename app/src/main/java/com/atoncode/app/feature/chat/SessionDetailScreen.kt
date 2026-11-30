@@ -536,6 +536,14 @@ fun SessionDetailScreen(
                         }
                     }
                 } else {
+                    val messageIds = remember(uiState.messages) { uiState.messages.map { it.id }.toSet() }
+                    val toolsByMessageId = remember(uiState.toolExecutions) {
+                        uiState.toolExecutions.groupBy { it.messageId }
+                    }
+                    val orphanedTools = remember(uiState.toolExecutions, messageIds) {
+                        uiState.toolExecutions.filter { it.messageId !in messageIds }
+                    }
+
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -583,6 +591,9 @@ fun SessionDetailScreen(
                                 streamingPrefixChars = if (isLiveRow) uiState.streamingPrefixLength else 0,
                                 providerBaseUrl = msgProvider?.baseUrl ?: activeProvider?.baseUrl,
                                 errorElapsedSeconds = uiState.failedMessageDurationsSec[msg.id],
+                                associatedTools = toolsByMessageId[msg.id].orEmpty(),
+                                fallbackNotices = if (msg.id == lastAssistantId) uiState.fallbackNotices else emptyList(),
+                                onAnswerQuestion = { answer -> viewModel.sendPrompt(answer) },
                                 onCopied = { feedback -> viewModel.postFeedback(feedback) },
                                 onRetry = if (msg.isError) {
                                     { viewModel.retryMessage(msg.id) }
@@ -612,7 +623,7 @@ fun SessionDetailScreen(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF0D131F))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                             .border(
                                                 BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
                                                 CircleShape
@@ -621,6 +632,7 @@ fun SessionDetailScreen(
                                     ) {
                                         AtonLogoMark(size = 20.dp)
                                     }
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     val currentStatus = uiState.agentState.statusText.takeIf { it.isNotBlank() } ?: "Reading the code"
                                     Text(
                                         text = currentStatus,
@@ -639,8 +651,11 @@ fun SessionDetailScreen(
                             }
                         }
 
-                        items(uiState.toolExecutions, key = { it.id }) { exec ->
-                            ToolExecutionCard(execution = exec)
+                        items(orphanedTools, key = { it.id }) { exec ->
+                            ToolExecutionCard(
+                                execution = exec,
+                                onAnswerQuestion = { answer -> viewModel.sendPrompt(answer) }
+                            )
                         }
                     }
                 }

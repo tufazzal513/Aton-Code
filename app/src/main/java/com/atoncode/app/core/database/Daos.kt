@@ -282,7 +282,7 @@ interface FileChangeDao {
 
 @Dao
 interface PermissionRuleDao {
-    @Query("SELECT * FROM permission_rules ORDER BY scope ASC, category ASC")
+    @Query("SELECT * FROM permission_rules ORDER BY updatedAt ASC, scope ASC, category ASC")
     fun observeAll(): Flow<List<PermissionRuleEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

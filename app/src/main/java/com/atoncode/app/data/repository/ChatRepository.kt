@@ -31,6 +31,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import com.atoncode.app.data.preferences.FallbackModelTarget
+import com.atoncode.app.data.preferences.UserPreferencesRepository
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 import kotlin.math.round
 
@@ -67,9 +73,13 @@ interface ChatStore {
     suspend fun upsertApiKeyMetadata(key: ApiKeyMetadataEntity)
     suspend fun getModelsForProvider(providerId: String): List<ModelEntity>
     suspend fun upsertProviderConnection(connection: ProviderConnectionEntity)
+    suspend fun getFallbackOrder(): List<FallbackModelTarget> = emptyList()
 }
 
-class RoomChatStore(private val db: AtonDatabase) : ChatStore {
+class RoomChatStore(
+    private val db: AtonDatabase,
+    private val preferencesRepository: UserPreferencesRepository? = null
+) : ChatStore {
     override suspend fun getSession(sessionId: String): SessionEntity? = db.sessionDao().getById(sessionId)
     override suspend fun upsertSession(session: SessionEntity) = db.sessionDao().upsert(session)
     override suspend fun recordSessionTokenUsage(sessionId: String, inputTokens: Int, outputTokens: Int, totalTokens: Int) =
@@ -92,6 +102,8 @@ class RoomChatStore(private val db: AtonDatabase) : ChatStore {
         db.modelDao().observeForProvider(providerId).first()
     override suspend fun upsertProviderConnection(connection: ProviderConnectionEntity) =
         db.providerConnectionDao().upsert(connection)
+    override suspend fun getFallbackOrder(): List<FallbackModelTarget> =
+        preferencesRepository?.preferencesFlow?.first()?.fallbackOrder.orEmpty()
 }
 
 class ChatRepository(
@@ -104,9 +116,10 @@ class ChatRepository(
         db: AtonDatabase,
         secretRetriever: (String) -> String,
         adapterRegistry: ProviderAdapterRegistry,
-        keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager()
+        keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager(),
+        preferencesRepository: UserPreferencesRepository? = null
     ) : this(
-        store = RoomChatStore(db),
+        store = RoomChatStore(db, preferencesRepository),
         secretRetriever = secretRetriever,
         adapterProvider = { provider -> adapterRegistry.adapterFor(provider) },
         keySelectionManager = keySelectionManager
@@ -526,14 +539,149 @@ class ChatRepository(
         )
 
         val attemptedKeyIds = mutableSetOf<String>()
-        var currentKey: ApiKeyMetadataEntity? = if (keys.isEmpty()) null else {
-            val initial = keySelectionManager.selectInitialKey(keys, session.preferredApiKeyId, attemptedKeyIds)
-            if (initial.selectedKey == null) {
-                val blocked = initial.blockedReason ?: "No usable API keys available."
-                emitSetupError(provider.id, resolvedModel, blocked, ProviderErrorType.RATE_LIMITED.name)
-                return@flow
+        val fallbackNotices = mutableListOf<String>()
+        val fallbackTargets = if (autoFallbackEnabled) store.getFallbackOrder() else emptyList()
+        val candidatePairs = buildList {
+            add(provider to resolvedModel)
+            fallbackTargets.forEach { target ->
+                val model = target.modelId.trim()
+                if (target.providerId.isNotBlank() && model.isNotBlank()) {
+                    val p = store.getProvider(target.providerId)
+                    if (p != null && p.isEnabled && none { it.first.id == p.id && it.second == model }) {
+                        add(p to model)
+                    }
+                }
             }
-            initial.selectedKey
+        }
+
+        var activeCandidateIndex = 0
+        var activeProvider = provider
+        var activeModel = resolvedModel
+        var activeAdapter = adapter
+        var activeModelEntity = modelEntity
+        var activeKeys = keys
+        var activeRequiresKey = requiresKey
+        var activeContextBuild = contextBuild
+        var activeRequest = request
+        var activeMetadataJson = requestMetadataJson
+
+        suspend fun selectTargetAt(index: Int): Pair<Boolean, String?> {
+            val (candProvider, candModel) = candidatePairs[index]
+            val candAdapter = adapterProvider(candProvider)
+                ?: return false to "Protocol '${candProvider.protocol}' is unsupported for ${candProvider.name}."
+            val candModels = store.getModelsForProvider(candProvider.id)
+            val candModelEntity = candModels.firstOrNull { it.modelId == candModel }
+            if (attachments.isNotEmpty()) {
+                val imgSupport = ChatImageAttachmentHelper.assessImageSupport(
+                    provider = candProvider,
+                    model = candModelEntity,
+                    modelId = candModel,
+                    adapterCapabilities = candAdapter.capabilities(candProvider)
+                )
+                if (!imgSupport.isSupported) {
+                    return false to imgSupport.reason
+                }
+            }
+            val candCtxBuild = ChatContextBuilder.buildContext(
+                allMessages = contextSourceMessages,
+                systemPrompt = systemPrompt,
+                model = candModelEntity,
+                maxHistoryMessages = maxHistoryMessages,
+                strategy = contextStrategy,
+                latestAttachments = attachments
+            )
+            if (candCtxBuild.exceedsKnownLimit) {
+                return false to (candCtxBuild.errorMessage ?: "Message exceeds model context window.")
+            }
+            val candKeys = store.getEnabledKeysForProvider(candProvider.id)
+            val candRequiresKey = !candProvider.isLocal && !candProvider.isCustom
+            if (candRequiresKey && candKeys.isEmpty()) {
+                return false to "No enabled API key configured for ${candProvider.name}."
+            }
+            val candProtocol = runCatching { ApiProtocol.valueOf(candProvider.protocol) }.getOrNull()
+            val candIsOpenAi = candProtocol == ApiProtocol.OPENAI_CHAT_COMPLETIONS || candProtocol == ApiProtocol.OPENAI_RESPONSES
+            val candMaxTokens = if (candIsOpenAi) maxOutputTokens.takeIf { it > 0 } else null
+            val candTemp = if (candIsOpenAi) temperature?.let { round(it * 100.0) / 100.0 } else null
+            val candMessages = if (continueTargetMessage != null) {
+                candCtxBuild.messages + com.atoncode.app.core.ai.ProviderChatMessage(
+                    role = "user",
+                    content = CONTINUE_PROMPT
+                )
+            } else {
+                candCtxBuild.messages
+            }
+
+            activeCandidateIndex = index
+            activeProvider = candProvider
+            activeModel = candModel
+            activeAdapter = candAdapter
+            activeModelEntity = candModelEntity
+            activeKeys = candKeys
+            activeRequiresKey = candRequiresKey
+            activeContextBuild = candCtxBuild
+            activeRequest = ChatCompletionRequest(
+                modelId = candModel,
+                messages = candMessages,
+                systemPrompt = systemPrompt,
+                stream = candProvider.supportsStreaming,
+                temperature = candTemp,
+                maxTokens = candMaxTokens
+            )
+            activeMetadataJson = buildNonSecretMetadataJson(
+                providerId = candProvider.id,
+                modelId = candModel,
+                protocol = candProvider.protocol,
+                includedMessages = candCtxBuild.includedCount,
+                omittedMessages = candCtxBuild.omittedCount,
+                attachmentCount = attachments.size,
+                fallbackNotices = fallbackNotices
+            )
+            return true to null
+        }
+
+        var currentKey: ApiKeyMetadataEntity? = if (activeKeys.isEmpty()) null else {
+            val initial = keySelectionManager.selectInitialKey(activeKeys, session.preferredApiKeyId, attemptedKeyIds)
+            if (initial.selectedKey != null) {
+                initial.selectedKey
+            } else {
+                var recoveredKey: ApiKeyMetadataEntity? = null
+                if (autoFallbackEnabled) {
+                    val cooldownRef = activeKeys.firstOrNull()
+                    val rawCooldownSecret = cooldownRef?.let { secretRetriever(it.id) }
+                    for (nextIdx in 1 until candidatePairs.size) {
+                        val (ok, _) = selectTargetAt(nextIdx)
+                        if (!ok) continue
+                        val nextSel = if (activeKeys.isEmpty()) {
+                            if (!activeRequiresKey) KeySelectionOutcomeCompat(null, true) else KeySelectionOutcomeCompat(null, false)
+                        } else {
+                            val s = keySelectionManager.selectInitialKey(activeKeys, null, attemptedKeyIds)
+                            KeySelectionOutcomeCompat(s.selectedKey, s.selectedKey != null)
+                        }
+                        if (nextSel.valid) {
+                            val notice = keySelectionManager.formatSwitchNotice(provider.name, cooldownRef, rawCooldownSecret)
+                            fallbackNotices.add(notice)
+                            emit(SessionStreamUpdate.FallbackNotice(notice))
+                            activeMetadataJson = buildNonSecretMetadataJson(
+                                providerId = activeProvider.id,
+                                modelId = activeModel,
+                                protocol = activeProvider.protocol,
+                                includedMessages = activeContextBuild.includedCount,
+                                omittedMessages = activeContextBuild.omittedCount,
+                                attachmentCount = attachments.size,
+                                fallbackNotices = fallbackNotices
+                            )
+                            recoveredKey = nextSel.key
+                            break
+                        }
+                    }
+                }
+                if (recoveredKey == null && (activeCandidateIndex == 0 || activeRequiresKey)) {
+                    val blocked = initial.blockedReason ?: "No usable API keys available."
+                    emitSetupError(provider.id, resolvedModel, blocked, ProviderErrorType.RATE_LIMITED.name)
+                    return@flow
+                }
+                recoveredKey
+            }
         }
 
         val assistantMsgId = continueTargetMessage?.id ?: UUID.randomUUID().toString()
@@ -547,12 +695,12 @@ class ChatRepository(
                 content = existingPrefix,
                 isError = false,
                 status = MessageStatus.STREAMING,
-                providerId = provider.id,
-                modelId = resolvedModel,
+                providerId = activeProvider.id,
+                modelId = activeModel,
                 inputTokens = continueTargetMessage?.inputTokens,
                 outputTokens = continueTargetMessage?.outputTokens,
                 totalTokens = continueTargetMessage?.totalTokens,
-                requestMetadataJson = requestMetadataJson,
+                requestMetadataJson = activeMetadataJson,
                 createdAt = assistantCreatedAt
             )
         )
@@ -566,18 +714,18 @@ class ChatRepository(
         try {
             while (!finalized) {
                 val rawKey = currentKey?.let { secretRetriever(it.id) }
-                if (currentKey != null && rawKey.isNullOrBlank() && requiresKey) {
+                if (currentKey != null && rawKey.isNullOrBlank() && activeRequiresKey) {
                     val errText = "Encrypted secret for key '${currentKey.label}' is unavailable. Re-save this API key."
                     val errMsg = finalizeAssistantError(
                         messageId = assistantMsgId,
                         sessionId = sessionId,
-                        providerId = provider.id,
-                        modelId = resolvedModel,
+                        providerId = activeProvider.id,
+                        modelId = activeModel,
                         partialContent = existingPrefix + accumulated.toString(),
                         errorMessage = errText,
                         errorType = ProviderErrorType.INVALID_API_KEY.name,
                         usage = null,
-                        metadataJson = requestMetadataJson,
+                        metadataJson = activeMetadataJson,
                         createdAt = assistantCreatedAt
                     )
                     refreshSessionStats(sessionId, triggerUserMessage.content)
@@ -593,7 +741,7 @@ class ChatRepository(
                 var streamError: ProviderError? = null
                 var lastDbFlushMs = 0L
 
-                adapter.streamChat(provider, rawKey, request).collect { ev ->
+                activeAdapter.streamChat(activeProvider, rawKey, activeRequest).collect { ev ->
                     when (ev) {
                         is ChatStreamEvent.TextDelta -> {
                             accumulated.append(ev.text)
@@ -621,18 +769,18 @@ class ChatRepository(
                             if (newlyGenerated.isBlank() && ev.toolCalls.isEmpty()) {
                                 val emptyErr = ProviderError(
                                     type = ProviderErrorType.ENDPOINT_ERROR,
-                                    message = "${provider.name} returned an empty response."
+                                    message = "${activeProvider.name} returned an empty response."
                                 )
                                 val msg = finalizeAssistantError(
                                     messageId = assistantMsgId,
                                     sessionId = sessionId,
-                                    providerId = provider.id,
-                                    modelId = resolvedModel,
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
                                     partialContent = existingPrefix,
                                     errorMessage = emptyErr.message,
                                     errorType = emptyErr.type.name,
                                     usage = finalUsage,
-                                    metadataJson = requestMetadataJson,
+                                    metadataJson = activeMetadataJson,
                                     createdAt = assistantCreatedAt
                                 )
                                 refreshSessionStats(sessionId, triggerUserMessage.content)
@@ -644,7 +792,7 @@ class ChatRepository(
                                     store.upsertApiKeyMetadata(keySelectionManager.applySuccessMetadata(usedKey))
                                 }
                                 store.upsertProvider(
-                                    provider.copy(
+                                    activeProvider.copy(
                                         connectionStatus = ConnectionStatus.CONNECTED.name,
                                         lastTestedAt = System.currentTimeMillis()
                                     )
@@ -679,12 +827,12 @@ class ChatRepository(
                                     content = finalText,
                                     isError = false,
                                     status = MessageStatus.COMPLETED,
-                                    providerId = provider.id,
-                                    modelId = resolvedModel,
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
                                     inputTokens = mergedInput,
                                     outputTokens = mergedOutput,
                                     totalTokens = mergedTotal,
-                                    requestMetadataJson = requestMetadataJson,
+                                    requestMetadataJson = activeMetadataJson,
                                     createdAt = assistantCreatedAt
                                 )
                                 store.upsertMessage(assistantMsg)
@@ -707,21 +855,28 @@ class ChatRepository(
                         store.upsertApiKeyMetadata(keySelectionManager.applyFailureMetadata(failedKey, err))
                     }
 
-                    // Attempt automatic key fallback ONLY before emitting output and ONLY on eligible quota/rate-limit errors
-                    if (accumulated.isEmpty() && failedKey != null && err.isEligibleForKeyFallback) {
-                        val fallback = keySelectionManager.selectNextFallbackKey(
-                            keys = keys,
-                            failedKey = failedKey,
-                            error = err,
-                            autoFallbackEnabled = autoFallbackEnabled,
-                            attemptedKeyIds = attemptedKeyIds
-                        )
-                        if (fallback.selectedKey != null) {
-                            fallback.fallbackNotice?.let { notice ->
+                    // Automatic same-provider key switch then cross-provider fallbackOrder switch ONLY before emitting output
+                    // and ONLY on limit/quota errors (never 400, 401, or cancellation).
+                    if (accumulated.isEmpty() && autoFallbackEnabled && err.isLimitOrQuotaError()) {
+                        var switched = false
+                        if (failedKey != null) {
+                            val sameProviderNext = keySelectionManager.selectNextFallbackKey(
+                                keys = activeKeys,
+                                failedKey = failedKey,
+                                error = err,
+                                autoFallbackEnabled = autoFallbackEnabled,
+                                attemptedKeyIds = attemptedKeyIds,
+                                providerName = activeProvider.name,
+                                rawFailedKey = rawKey
+                            )
+                            if (sameProviderNext.selectedKey != null) {
+                                val notice = sameProviderNext.fallbackNotice
+                                    ?: keySelectionManager.formatSwitchNotice(activeProvider.name, failedKey, rawKey)
+                                fallbackNotices.add(notice)
                                 store.upsertProviderConnection(
                                     ProviderConnectionEntity(
-                                        providerId = provider.id,
-                                        status = ConnectionStatus.RATE_LIMITED.name,
+                                        providerId = activeProvider.id,
+                                        status = err.type.connectionStatus.name,
                                         diagnosticMessage = notice,
                                         errorType = err.type.name,
                                         lastFallbackNotice = notice,
@@ -729,22 +884,73 @@ class ChatRepository(
                                     )
                                 )
                                 emit(SessionStreamUpdate.FallbackNotice(notice))
+                                activeMetadataJson = buildNonSecretMetadataJson(
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
+                                    protocol = activeProvider.protocol,
+                                    includedMessages = activeContextBuild.includedCount,
+                                    omittedMessages = activeContextBuild.omittedCount,
+                                    attachmentCount = attachments.size,
+                                    fallbackNotices = fallbackNotices
+                                )
+                                currentKey = sameProviderNext.selectedKey
+                                switched = true
                             }
-                            currentKey = fallback.selectedKey
-                            continue
                         }
+
+                        if (!switched) {
+                            val prevProviderName = activeProvider.name
+                            val prevProviderId = activeProvider.id
+                            for (nextIdx in (activeCandidateIndex + 1) until candidatePairs.size) {
+                                val (ok, _) = selectTargetAt(nextIdx)
+                                if (!ok) continue
+                                val nextKey = if (activeKeys.isEmpty()) {
+                                    if (!activeRequiresKey) null else continue
+                                } else {
+                                    val sel = keySelectionManager.selectInitialKey(activeKeys, null, attemptedKeyIds)
+                                    sel.selectedKey ?: continue
+                                }
+                                val notice = keySelectionManager.formatSwitchNotice(prevProviderName, failedKey, rawKey)
+                                fallbackNotices.add(notice)
+                                store.upsertProviderConnection(
+                                    ProviderConnectionEntity(
+                                        providerId = prevProviderId,
+                                        status = err.type.connectionStatus.name,
+                                        diagnosticMessage = notice,
+                                        errorType = err.type.name,
+                                        lastFallbackNotice = notice,
+                                        lastTestedAt = System.currentTimeMillis()
+                                    )
+                                )
+                                emit(SessionStreamUpdate.FallbackNotice(notice))
+                                activeMetadataJson = buildNonSecretMetadataJson(
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
+                                    protocol = activeProvider.protocol,
+                                    includedMessages = activeContextBuild.includedCount,
+                                    omittedMessages = activeContextBuild.omittedCount,
+                                    attachmentCount = attachments.size,
+                                    fallbackNotices = fallbackNotices
+                                )
+                                currentKey = nextKey
+                                switched = true
+                                break
+                            }
+                        }
+
+                        if (switched) continue
                     }
 
                     val errMsg = finalizeAssistantError(
                         messageId = assistantMsgId,
                         sessionId = sessionId,
-                        providerId = provider.id,
-                        modelId = resolvedModel,
+                        providerId = activeProvider.id,
+                        modelId = activeModel,
                         partialContent = existingPrefix + accumulated.toString(),
                         errorMessage = err.message,
                         errorType = err.type.name,
                         usage = streamUsage,
-                        metadataJson = requestMetadataJson,
+                        metadataJson = activeMetadataJson,
                         createdAt = assistantCreatedAt
                     )
                     refreshSessionStats(sessionId, triggerUserMessage.content)
@@ -764,12 +970,12 @@ class ChatRepository(
                         content = preserved.ifBlank { "Generation stopped." },
                         isError = false,
                         status = MessageStatus.STOPPED,
-                        providerId = provider.id,
-                        modelId = resolvedModel,
+                        providerId = activeProvider.id,
+                        modelId = activeModel,
                         inputTokens = continueTargetMessage?.inputTokens,
                         outputTokens = continueTargetMessage?.outputTokens,
                         totalTokens = continueTargetMessage?.totalTokens,
-                        requestMetadataJson = requestMetadataJson,
+                        requestMetadataJson = activeMetadataJson,
                         createdAt = assistantCreatedAt
                     )
                     store.upsertMessage(stoppedMsg)
@@ -867,14 +1073,31 @@ class ChatRepository(
         return "${attachments.size} image${if (attachments.size == 1) "" else "s"}: $names"
     }
 
+    private data class KeySelectionOutcomeCompat(
+        val key: ApiKeyMetadataEntity?,
+        val valid: Boolean
+    )
+
     private fun buildNonSecretMetadataJson(
         providerId: String,
         modelId: String,
         protocol: String,
         includedMessages: Int,
         omittedMessages: Int,
-        attachmentCount: Int
+        attachmentCount: Int,
+        fallbackNotices: List<String> = emptyList()
     ): String {
-        return """{"providerId":"$providerId","modelId":"$modelId","protocol":"$protocol","contextMessages":$includedMessages,"omittedMessages":$omittedMessages,"attachments":$attachmentCount}"""
+        val obj = buildJsonObject {
+            put("providerId", providerId)
+            put("modelId", modelId)
+            put("protocol", protocol)
+            put("contextMessages", includedMessages)
+            put("omittedMessages", omittedMessages)
+            put("attachments", attachmentCount)
+            if (fallbackNotices.isNotEmpty()) {
+                put("fallbackNotices", JsonArray(fallbackNotices.map { JsonPrimitive(it) }))
+            }
+        }
+        return obj.toString()
     }
 }

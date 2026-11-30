@@ -192,7 +192,7 @@ fun AtonNavHost(
                                 navController.navigate(SessionDetailRoute(sessionId))
                             },
                             onOpenProviders = {
-                                navController.navigate(ProvidersRoute)
+                                navigateTopLevel(SettingsRoute)
                             },
                             onOpenSettings = {
                                 navigateTopLevel(SettingsRoute)
@@ -290,6 +290,11 @@ fun AtonNavHost(
                             },
                             onOpenGitHub = {
                                 navController.navigate(GitHubRoute())
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopLevel(SessionsRoute)
+                                }
                             }
                         )
                     }

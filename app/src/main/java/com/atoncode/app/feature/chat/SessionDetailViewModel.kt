@@ -252,6 +252,7 @@ class SessionDetailViewModel(
             streamingText = effectiveStreamingText,
             streamingReasoning = stream.streamingReasoning,
             fallbackNotice = stream.fallbackNotice,
+            fallbackNotices = stream.fallbackNotices,
             liveUsage = agentState.lastUsage ?: stream.liveUsage,
             pendingAttachments = stream.pendingAttachments,
             attachmentWarning = stream.attachmentWarning,
@@ -551,6 +552,7 @@ class SessionDetailViewModel(
                 streamingText = "",
                 streamingReasoning = "",
                 fallbackNotice = null,
+                fallbackNotices = emptyList(),
                 liveUsage = null,
                 streamingStartedAtMs = startedAtMs,
                 firstTokenAtMs = null,
@@ -568,7 +570,10 @@ class SessionDetailViewModel(
                 ).collect { update ->
                     when (update) {
                         is SessionStreamUpdate.FallbackNotice -> {
-                            runtimeState.value = runtimeState.value.copy(fallbackNotice = update.message)
+                            runtimeState.value = runtimeState.value.copy(
+                                fallbackNotice = update.message,
+                                fallbackNotices = (runtimeState.value.fallbackNotices + update.message).distinct()
+                            )
                         }
                         is SessionStreamUpdate.ContextPrepared -> {
                             val note = if (update.omittedCount > 0) {

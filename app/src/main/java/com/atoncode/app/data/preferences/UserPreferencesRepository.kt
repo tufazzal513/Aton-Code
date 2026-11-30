@@ -17,8 +17,18 @@ import com.atoncode.app.domain.model.TerminalApprovalMode
 import com.atoncode.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.atonDataStore: DataStore<Preferences> by preferencesDataStore(name = "aton_preferences")
+
+@Serializable
+data class FallbackModelTarget(
+    val providerId: String,
+    val providerName: String,
+    val modelId: String
+)
 
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -28,6 +38,7 @@ data class UserPreferences(
     val autoKeyFallback: Boolean = true,
     val backgroundWorkEnabled: Boolean = true,
     val backgroundNotificationsEnabled: Boolean = true,
+    val voiceCompletionEnabled: Boolean = false,
     val webSearchEnabled: Boolean = false,
     val webSearchProvider: String = "Tavily",
     val webSearchApiUrl: String = "https://api.tavily.com/search",
@@ -52,10 +63,13 @@ data class UserPreferences(
     val githubSelectedRepo: String = "",
     val githubSelectedBranch: String = "",
     val githubPermissionMode: String = "ASK_EVERY_TIME",
-    val backgroundOnboardingDismissed: Boolean = false
+    val backgroundOnboardingDismissed: Boolean = false,
+    val fallbackOrder: List<FallbackModelTarget> = emptyList()
 )
 
 class UserPreferencesRepository(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -65,6 +79,7 @@ class UserPreferencesRepository(private val context: Context) {
         val AUTO_KEY_FALLBACK = booleanPreferencesKey("auto_key_fallback")
         val BACKGROUND_WORK = booleanPreferencesKey("background_work_enabled")
         val BACKGROUND_NOTIFICATIONS = booleanPreferencesKey("background_notifications")
+        val VOICE_COMPLETION_ENABLED = booleanPreferencesKey("voice_completion_enabled")
         val WEB_SEARCH_ENABLED = booleanPreferencesKey("web_search_enabled")
         val WEB_SEARCH_PROVIDER = stringPreferencesKey("web_search_provider")
         val WEB_SEARCH_API_URL = stringPreferencesKey("web_search_api_url")
@@ -90,17 +105,19 @@ class UserPreferencesRepository(private val context: Context) {
         val GITHUB_SELECTED_BRANCH = stringPreferencesKey("github_selected_branch")
         val GITHUB_PERMISSION_MODE = stringPreferencesKey("github_permission_mode")
         val BACKGROUND_ONBOARDING_DISMISSED = booleanPreferencesKey("background_onboarding_dismissed")
+        val FALLBACK_ORDER_JSON = stringPreferencesKey("fallback_order_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.atonDataStore.data.map { prefs ->
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
             defaultAgentMode = prefs[Keys.DEFAULT_AGENT_MODE]?.let { runCatching { AgentMode.valueOf(it) }.getOrNull() } ?: AgentMode.BUILD,
-            reasoningEffort = prefs[Keys.REASONING_EFFORT]?.let { runCatching { ReasoningEffort.valueOf(it) }.getOrNull() } ?: ReasoningEffort.MEDIUM,
+            reasoningEffort = prefs[Keys.REASONING_EFFORT]?.let { runCatching { ReasoningEffort.valueOf(it) }.getOrNull() } ?: ReasoningEffort.AUTO,
             maxAgentIterations = prefs[Keys.MAX_ITERATIONS] ?: 15,
             autoKeyFallback = prefs[Keys.AUTO_KEY_FALLBACK] ?: true,
             backgroundWorkEnabled = prefs[Keys.BACKGROUND_WORK] ?: true,
             backgroundNotificationsEnabled = prefs[Keys.BACKGROUND_NOTIFICATIONS] ?: true,
+            voiceCompletionEnabled = prefs[Keys.VOICE_COMPLETION_ENABLED] ?: false,
             webSearchEnabled = prefs[Keys.WEB_SEARCH_ENABLED] ?: false,
             webSearchProvider = prefs[Keys.WEB_SEARCH_PROVIDER] ?: "Tavily",
             webSearchApiUrl = prefs[Keys.WEB_SEARCH_API_URL] ?: "https://api.tavily.com/search",
@@ -125,7 +142,11 @@ class UserPreferencesRepository(private val context: Context) {
             githubSelectedRepo = prefs[Keys.GITHUB_SELECTED_REPO] ?: "",
             githubSelectedBranch = prefs[Keys.GITHUB_SELECTED_BRANCH] ?: "",
             githubPermissionMode = prefs[Keys.GITHUB_PERMISSION_MODE] ?: "ASK_EVERY_TIME",
-            backgroundOnboardingDismissed = prefs[Keys.BACKGROUND_ONBOARDING_DISMISSED] ?: false
+            backgroundOnboardingDismissed = prefs[Keys.BACKGROUND_ONBOARDING_DISMISSED] ?: false,
+            fallbackOrder = prefs[Keys.FALLBACK_ORDER_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw -> runCatching { json.decodeFromString<List<FallbackModelTarget>>(raw) }.getOrNull() }
+                ?: emptyList()
         )
     }
 
@@ -155,6 +176,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setBackgroundNotificationsEnabled(enabled: Boolean) {
         context.atonDataStore.edit { it[Keys.BACKGROUND_NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun setVoiceCompletionEnabled(enabled: Boolean) {
+        context.atonDataStore.edit { it[Keys.VOICE_COMPLETION_ENABLED] = enabled }
     }
 
     suspend fun setWebSearchConfig(
@@ -259,5 +284,55 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setBackgroundOnboardingDismissed(dismissed: Boolean) {
         context.atonDataStore.edit { it[Keys.BACKGROUND_ONBOARDING_DISMISSED] = dismissed }
+    }
+
+    suspend fun setFallbackOrder(order: List<FallbackModelTarget>) {
+        context.atonDataStore.edit { it[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(order) }
+    }
+
+    suspend fun addFallbackTarget(target: FallbackModelTarget) {
+        context.atonDataStore.edit { prefs ->
+            val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON])
+            if (current.none { it.providerId == target.providerId && it.modelId == target.modelId }) {
+                prefs[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(current + target)
+            }
+        }
+    }
+
+    suspend fun moveFallbackTarget(index: Int, delta: Int) {
+        context.atonDataStore.edit { prefs ->
+            val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON]).toMutableList()
+            val targetIndex = index + delta
+            if (index in current.indices && targetIndex in current.indices) {
+                val item = current.removeAt(index)
+                current.add(targetIndex, item)
+                prefs[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(current)
+            }
+        }
+    }
+
+    suspend fun removeFallbackTarget(index: Int) {
+        context.atonDataStore.edit { prefs ->
+            val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON]).toMutableList()
+            if (index in current.indices) {
+                current.removeAt(index)
+                prefs[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(current)
+            }
+        }
+    }
+
+    suspend fun removeFallbacksForProvider(providerId: String) {
+        context.atonDataStore.edit { prefs ->
+            val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON])
+            val filtered = current.filterNot { it.providerId == providerId }
+            if (filtered.size != current.size) {
+                prefs[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(filtered)
+            }
+        }
+    }
+
+    private fun decodeFallbackOrder(raw: String?): List<FallbackModelTarget> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<FallbackModelTarget>>(raw) }.getOrDefault(emptyList())
     }
 }
