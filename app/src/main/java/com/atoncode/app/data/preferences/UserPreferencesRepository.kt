@@ -9,12 +9,14 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.atoncode.app.core.termux.TermuxAccessLevel
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
 import com.atoncode.app.domain.model.TerminalApprovalMode
 import com.atoncode.app.domain.model.ThemeMode
+import com.atoncode.app.domain.model.ToolCallingMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
@@ -30,11 +32,28 @@ data class FallbackModelTarget(
     val modelId: String
 )
 
+enum class AiResponseLanguage(val code: String, val label: String) {
+    AUTO("auto", "Auto"),
+    ENGLISH("en", "English"),
+    BENGALI("bn", "বাংলা");
+
+    companion object {
+        fun fromStored(raw: String?): AiResponseLanguage {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return when (clean) {
+                "en", "english" -> ENGLISH
+                "bn", "bengali", "bangla", "বাংলা" -> BENGALI
+                "auto", "" -> AUTO
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: AUTO
+            }
+        }
+    }
+}
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val defaultAgentMode: AgentMode = AgentMode.BUILD,
     val reasoningEffort: ReasoningEffort = ReasoningEffort.MEDIUM,
-    val maxAgentIterations: Int = 15,
     val autoKeyFallback: Boolean = true,
     val backgroundWorkEnabled: Boolean = true,
     val backgroundNotificationsEnabled: Boolean = true,
@@ -64,10 +83,33 @@ data class UserPreferences(
     val githubSelectedBranch: String = "",
     val githubPermissionMode: String = "ASK_EVERY_TIME",
     val backgroundOnboardingDismissed: Boolean = false,
-    val fallbackOrder: List<FallbackModelTarget> = emptyList()
+    val fallbackOrder: List<FallbackModelTarget> = emptyList(),
+    val termuxConnected: Boolean = false,
+    val termuxLastCheckedAt: Long = 0L,
+    val termuxLastError: String = "",
+    val termuxAccessLevel: TermuxAccessLevel = TermuxAccessLevel.READ_WRITE,
+    val termuxAgentEnabled: Boolean = true,
+    val appLanguage: String = "system",
+    val lastModelPerProvider: Map<String, String> = emptyMap(),
+    val customSafWorkspaceUri: String = "",
+    val autoApproveCommands: Boolean = false,
+    val commandTimeoutSeconds: Int = 60,
+    val githubClientId: String = "",
+    val toolCallingModeByModel: Map<String, ToolCallingMode> = emptyMap(),
+    val storageOnboardingDismissed: Boolean = false,
+    val legacyMigrationDismissed: Boolean = false,
+    val aiResponseLanguage: AiResponseLanguage = AiResponseLanguage.AUTO
 )
 
-class UserPreferencesRepository(private val context: Context) {
+class UserPreferencesRepository internal constructor(
+    private val customDataStore: DataStore<Preferences>?,
+    private val context: Context?
+) {
+    constructor(context: Context) : this(customDataStore = null, context = context)
+    internal constructor(dataStore: DataStore<Preferences>) : this(customDataStore = dataStore, context = null)
+
+    private val dataStore: DataStore<Preferences>
+        get() = customDataStore ?: requireNotNull(context).atonDataStore
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -75,7 +117,6 @@ class UserPreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DEFAULT_AGENT_MODE = stringPreferencesKey("default_agent_mode")
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
-        val MAX_ITERATIONS = intPreferencesKey("max_agent_iterations")
         val AUTO_KEY_FALLBACK = booleanPreferencesKey("auto_key_fallback")
         val BACKGROUND_WORK = booleanPreferencesKey("background_work_enabled")
         val BACKGROUND_NOTIFICATIONS = booleanPreferencesKey("background_notifications")
@@ -106,14 +147,28 @@ class UserPreferencesRepository(private val context: Context) {
         val GITHUB_PERMISSION_MODE = stringPreferencesKey("github_permission_mode")
         val BACKGROUND_ONBOARDING_DISMISSED = booleanPreferencesKey("background_onboarding_dismissed")
         val FALLBACK_ORDER_JSON = stringPreferencesKey("fallback_order_json")
+        val TERMUX_CONNECTED = booleanPreferencesKey("termux_connected")
+        val TERMUX_LAST_CHECKED_AT = stringPreferencesKey("termux_last_checked_at")
+        val TERMUX_LAST_ERROR = stringPreferencesKey("termux_last_error")
+        val TERMUX_ACCESS_LEVEL = stringPreferencesKey("termux_access_level")
+        val TERMUX_AGENT_ENABLED = booleanPreferencesKey("termux_agent_enabled")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val LAST_MODEL_PER_PROVIDER_JSON = stringPreferencesKey("last_model_per_provider_json")
+        val CUSTOM_SAF_WORKSPACE_URI = stringPreferencesKey("custom_saf_workspace_uri")
+        val AUTO_APPROVE_COMMANDS = booleanPreferencesKey("auto_approve_commands")
+        val COMMAND_TIMEOUT_SECONDS = intPreferencesKey("command_timeout_seconds")
+        val GITHUB_CLIENT_ID = stringPreferencesKey("github_client_id")
+        val TOOL_CALLING_MODE_BY_MODEL_JSON = stringPreferencesKey("tool_calling_mode_by_model_json")
+        val STORAGE_ONBOARDING_DISMISSED = booleanPreferencesKey("storage_onboarding_dismissed")
+        val LEGACY_MIGRATION_DISMISSED = booleanPreferencesKey("legacy_migration_dismissed")
+        val AI_RESPONSE_LANGUAGE = stringPreferencesKey("ai_response_language")
     }
 
-    val preferencesFlow: Flow<UserPreferences> = context.atonDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
             defaultAgentMode = prefs[Keys.DEFAULT_AGENT_MODE]?.let { runCatching { AgentMode.valueOf(it) }.getOrNull() } ?: AgentMode.BUILD,
             reasoningEffort = prefs[Keys.REASONING_EFFORT]?.let { runCatching { ReasoningEffort.valueOf(it) }.getOrNull() } ?: ReasoningEffort.AUTO,
-            maxAgentIterations = prefs[Keys.MAX_ITERATIONS] ?: 15,
             autoKeyFallback = prefs[Keys.AUTO_KEY_FALLBACK] ?: true,
             backgroundWorkEnabled = prefs[Keys.BACKGROUND_WORK] ?: true,
             backgroundNotificationsEnabled = prefs[Keys.BACKGROUND_NOTIFICATIONS] ?: true,
@@ -146,40 +201,57 @@ class UserPreferencesRepository(private val context: Context) {
             fallbackOrder = prefs[Keys.FALLBACK_ORDER_JSON]
                 ?.takeIf { it.isNotBlank() }
                 ?.let { raw -> runCatching { json.decodeFromString<List<FallbackModelTarget>>(raw) }.getOrNull() }
-                ?: emptyList()
+                ?: emptyList(),
+            termuxConnected = prefs[Keys.TERMUX_CONNECTED] ?: false,
+            termuxLastCheckedAt = prefs[Keys.TERMUX_LAST_CHECKED_AT]?.toLongOrNull() ?: 0L,
+            termuxLastError = prefs[Keys.TERMUX_LAST_ERROR] ?: "",
+            termuxAccessLevel = prefs[Keys.TERMUX_ACCESS_LEVEL]
+                ?.let { runCatching { TermuxAccessLevel.valueOf(it) }.getOrNull() }
+                ?: TermuxAccessLevel.READ_WRITE,
+            termuxAgentEnabled = prefs[Keys.TERMUX_AGENT_ENABLED] ?: true,
+            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "system",
+            lastModelPerProvider = decodeLastModelPerProvider(prefs[Keys.LAST_MODEL_PER_PROVIDER_JSON]),
+            customSafWorkspaceUri = prefs[Keys.CUSTOM_SAF_WORKSPACE_URI] ?: "",
+            autoApproveCommands = prefs[Keys.AUTO_APPROVE_COMMANDS] ?: false,
+            commandTimeoutSeconds = (prefs[Keys.COMMAND_TIMEOUT_SECONDS] ?: 60).coerceIn(5, 300),
+            githubClientId = prefs[Keys.GITHUB_CLIENT_ID] ?: "",
+            toolCallingModeByModel = decodeToolCallingModes(prefs[Keys.TOOL_CALLING_MODE_BY_MODEL_JSON]),
+            storageOnboardingDismissed = prefs[Keys.STORAGE_ONBOARDING_DISMISSED] ?: false,
+            legacyMigrationDismissed = prefs[Keys.LEGACY_MIGRATION_DISMISSED] ?: false,
+            aiResponseLanguage = AiResponseLanguage.fromStored(prefs[Keys.AI_RESPONSE_LANGUAGE])
         )
     }
 
+    val aiResponseLanguageFlow: Flow<AiResponseLanguage> = dataStore.data.map { prefs ->
+        AiResponseLanguage.fromStored(prefs[Keys.AI_RESPONSE_LANGUAGE])
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
-        context.atonDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
     suspend fun setDefaultAgentMode(mode: AgentMode) {
-        context.atonDataStore.edit { it[Keys.DEFAULT_AGENT_MODE] = mode.name }
+        dataStore.edit { it[Keys.DEFAULT_AGENT_MODE] = mode.name }
     }
 
     suspend fun setReasoningEffort(effort: ReasoningEffort) {
-        context.atonDataStore.edit { it[Keys.REASONING_EFFORT] = effort.name }
-    }
-
-    suspend fun setMaxAgentIterations(iterations: Int) {
-        context.atonDataStore.edit { it[Keys.MAX_ITERATIONS] = iterations.coerceIn(1, 50) }
+        dataStore.edit { it[Keys.REASONING_EFFORT] = effort.name }
     }
 
     suspend fun setAutoKeyFallback(enabled: Boolean) {
-        context.atonDataStore.edit { it[Keys.AUTO_KEY_FALLBACK] = enabled }
+        dataStore.edit { it[Keys.AUTO_KEY_FALLBACK] = enabled }
     }
 
     suspend fun setBackgroundWorkEnabled(enabled: Boolean) {
-        context.atonDataStore.edit { it[Keys.BACKGROUND_WORK] = enabled }
+        dataStore.edit { it[Keys.BACKGROUND_WORK] = enabled }
     }
 
     suspend fun setBackgroundNotificationsEnabled(enabled: Boolean) {
-        context.atonDataStore.edit { it[Keys.BACKGROUND_NOTIFICATIONS] = enabled }
+        dataStore.edit { it[Keys.BACKGROUND_NOTIFICATIONS] = enabled }
     }
 
     suspend fun setVoiceCompletionEnabled(enabled: Boolean) {
-        context.atonDataStore.edit { it[Keys.VOICE_COMPLETION_ENABLED] = enabled }
+        dataStore.edit { it[Keys.VOICE_COMPLETION_ENABLED] = enabled }
     }
 
     suspend fun setWebSearchConfig(
@@ -189,7 +261,7 @@ class UserPreferencesRepository(private val context: Context) {
         apiKeyPreview: String? = null,
         maxResults: Int = 5
     ) {
-        context.atonDataStore.edit {
+        dataStore.edit {
             it[Keys.WEB_SEARCH_ENABLED] = enabled
             it[Keys.WEB_SEARCH_PROVIDER] = provider
             it[Keys.WEB_SEARCH_API_URL] = apiUrl
@@ -201,58 +273,58 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setDefaultProviderAndModel(providerId: String, modelId: String) {
-        context.atonDataStore.edit {
+        dataStore.edit {
             it[Keys.DEFAULT_PROVIDER_ID] = providerId
             it[Keys.DEFAULT_MODEL_ID] = modelId
         }
     }
 
     suspend fun setContextCompactionLimit(limit: Int) {
-        context.atonDataStore.edit { it[Keys.CONTEXT_LIMIT] = limit.coerceIn(4, 100) }
+        dataStore.edit { it[Keys.CONTEXT_LIMIT] = limit.coerceIn(4, 100) }
     }
 
     suspend fun setMaxOutputTokens(tokens: Int) {
-        context.atonDataStore.edit { it[Keys.MAX_OUTPUT_TOKENS] = tokens.coerceIn(0, 8192) }
+        dataStore.edit { it[Keys.MAX_OUTPUT_TOKENS] = tokens.coerceIn(0, 8192) }
     }
 
     suspend fun setTemperature(temperature: Float) {
-        context.atonDataStore.edit { it[Keys.TEMPERATURE] = temperature.coerceIn(0.0f, 1.5f) }
+        dataStore.edit { it[Keys.TEMPERATURE] = temperature.coerceIn(0.0f, 1.5f) }
     }
 
     suspend fun setContextStrategy(strategy: ContextStrategy) {
-        context.atonDataStore.edit { it[Keys.CONTEXT_STRATEGY] = strategy.name }
+        dataStore.edit { it[Keys.CONTEXT_STRATEGY] = strategy.name }
     }
 
     suspend fun setPermissionMode(mode: PermissionMode) {
-        context.atonDataStore.edit { it[Keys.PERMISSION_MODE] = mode.name }
+        dataStore.edit { it[Keys.PERMISSION_MODE] = mode.name }
     }
 
     suspend fun setTerminalDefaultWorkingDir(path: String) {
-        context.atonDataStore.edit { it[Keys.TERMINAL_DEFAULT_DIR] = path.trim() }
+        dataStore.edit { it[Keys.TERMINAL_DEFAULT_DIR] = path.trim() }
     }
 
     suspend fun setTerminalTimeoutSeconds(seconds: Int) {
-        context.atonDataStore.edit { it[Keys.TERMINAL_TIMEOUT_SEC] = seconds.coerceIn(5, 300) }
+        dataStore.edit { it[Keys.TERMINAL_TIMEOUT_SEC] = seconds.coerceIn(5, 300) }
     }
 
     suspend fun setTerminalOutputLineLimit(limit: Int) {
-        context.atonDataStore.edit { it[Keys.TERMINAL_LINE_LIMIT] = limit.coerceIn(100, 5000) }
+        dataStore.edit { it[Keys.TERMINAL_LINE_LIMIT] = limit.coerceIn(100, 5000) }
     }
 
     suspend fun setTerminalHistoryEnabled(enabled: Boolean) {
-        context.atonDataStore.edit { it[Keys.TERMINAL_HISTORY_ENABLED] = enabled }
+        dataStore.edit { it[Keys.TERMINAL_HISTORY_ENABLED] = enabled }
     }
 
     suspend fun setTerminalApprovalMode(mode: TerminalApprovalMode) {
-        context.atonDataStore.edit { it[Keys.TERMINAL_APPROVAL_MODE] = mode.name }
+        dataStore.edit { it[Keys.TERMINAL_APPROVAL_MODE] = mode.name }
     }
 
     suspend fun setTerminalAutoScroll(enabled: Boolean) {
-        context.atonDataStore.edit { it[Keys.TERMINAL_AUTO_SCROLL] = enabled }
+        dataStore.edit { it[Keys.TERMINAL_AUTO_SCROLL] = enabled }
     }
 
     suspend fun setTerminalFontSizeSp(sizeSp: Int) {
-        context.atonDataStore.edit { it[Keys.TERMINAL_FONT_SIZE] = sizeSp.coerceIn(10, 22) }
+        dataStore.edit { it[Keys.TERMINAL_FONT_SIZE] = sizeSp.coerceIn(10, 22) }
     }
 
     suspend fun setGitHubSelection(
@@ -261,7 +333,7 @@ class UserPreferencesRepository(private val context: Context) {
         repo: String,
         branch: String = ""
     ) {
-        context.atonDataStore.edit {
+        dataStore.edit {
             if (accountId != null) it[Keys.GITHUB_ACCOUNT_ID] = accountId
             it[Keys.GITHUB_SELECTED_OWNER] = owner
             it[Keys.GITHUB_SELECTED_REPO] = repo
@@ -270,7 +342,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun clearGitHubSelection() {
-        context.atonDataStore.edit {
+        dataStore.edit {
             it[Keys.GITHUB_ACCOUNT_ID] = ""
             it[Keys.GITHUB_SELECTED_OWNER] = ""
             it[Keys.GITHUB_SELECTED_REPO] = ""
@@ -279,19 +351,27 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setGitHubPermissionMode(modeName: String) {
-        context.atonDataStore.edit { it[Keys.GITHUB_PERMISSION_MODE] = modeName }
+        dataStore.edit { it[Keys.GITHUB_PERMISSION_MODE] = modeName }
     }
 
     suspend fun setBackgroundOnboardingDismissed(dismissed: Boolean) {
-        context.atonDataStore.edit { it[Keys.BACKGROUND_ONBOARDING_DISMISSED] = dismissed }
+        dataStore.edit { it[Keys.BACKGROUND_ONBOARDING_DISMISSED] = dismissed }
+    }
+
+    suspend fun setStorageOnboardingDismissed(dismissed: Boolean) {
+        dataStore.edit { it[Keys.STORAGE_ONBOARDING_DISMISSED] = dismissed }
+    }
+
+    suspend fun setLegacyMigrationDismissed(dismissed: Boolean) {
+        dataStore.edit { it[Keys.LEGACY_MIGRATION_DISMISSED] = dismissed }
     }
 
     suspend fun setFallbackOrder(order: List<FallbackModelTarget>) {
-        context.atonDataStore.edit { it[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(order) }
+        dataStore.edit { it[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(order) }
     }
 
     suspend fun addFallbackTarget(target: FallbackModelTarget) {
-        context.atonDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON])
             if (current.none { it.providerId == target.providerId && it.modelId == target.modelId }) {
                 prefs[Keys.FALLBACK_ORDER_JSON] = json.encodeToString(current + target)
@@ -300,7 +380,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun moveFallbackTarget(index: Int, delta: Int) {
-        context.atonDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON]).toMutableList()
             val targetIndex = index + delta
             if (index in current.indices && targetIndex in current.indices) {
@@ -312,7 +392,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun removeFallbackTarget(index: Int) {
-        context.atonDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON]).toMutableList()
             if (index in current.indices) {
                 current.removeAt(index)
@@ -322,7 +402,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun removeFallbacksForProvider(providerId: String) {
-        context.atonDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = decodeFallbackOrder(prefs[Keys.FALLBACK_ORDER_JSON])
             val filtered = current.filterNot { it.providerId == providerId }
             if (filtered.size != current.size) {
@@ -331,8 +411,105 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setTermuxStatusSnapshot(connected: Boolean, checkedAtMs: Long, lastError: String) {
+        dataStore.edit {
+            it[Keys.TERMUX_CONNECTED] = connected
+            it[Keys.TERMUX_LAST_CHECKED_AT] = checkedAtMs.toString()
+            it[Keys.TERMUX_LAST_ERROR] = lastError.take(300)
+        }
+    }
+
+    suspend fun clearTermuxConnection() {
+        dataStore.edit {
+            it[Keys.TERMUX_CONNECTED] = false
+            it[Keys.TERMUX_LAST_ERROR] = ""
+        }
+    }
+
+    suspend fun setTermuxAccessLevel(level: TermuxAccessLevel) {
+        dataStore.edit { it[Keys.TERMUX_ACCESS_LEVEL] = level.name }
+    }
+
+    suspend fun setTermuxAgentEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.TERMUX_AGENT_ENABLED] = enabled }
+    }
+
+    suspend fun setAppLanguage(languageCode: String) {
+        val normalized = when (languageCode.lowercase()) {
+            "en", "bn", "system" -> languageCode.lowercase()
+            else -> "system"
+        }
+        dataStore.edit { it[Keys.APP_LANGUAGE] = normalized }
+    }
+
+    suspend fun setAiResponseLanguage(language: AiResponseLanguage) {
+        dataStore.edit { it[Keys.AI_RESPONSE_LANGUAGE] = language.code }
+    }
+
+    suspend fun setAiResponseLanguage(languageCode: String) {
+        setAiResponseLanguage(AiResponseLanguage.fromStored(languageCode))
+    }
+
+    suspend fun setLastModelForProvider(providerId: String, modelId: String) {
+        val cleanProvider = providerId.trim()
+        val cleanModel = modelId.trim()
+        if (cleanProvider.isEmpty() || cleanModel.isEmpty()) return
+        dataStore.edit { prefs ->
+            val updated = decodeLastModelPerProvider(prefs[Keys.LAST_MODEL_PER_PROVIDER_JSON]).toMutableMap()
+            updated[cleanProvider] = cleanModel
+            prefs[Keys.LAST_MODEL_PER_PROVIDER_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun setCustomSafWorkspaceUri(uri: String) {
+        dataStore.edit { it[Keys.CUSTOM_SAF_WORKSPACE_URI] = uri.trim() }
+    }
+
+    suspend fun setAutoApproveCommands(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_APPROVE_COMMANDS] = enabled }
+    }
+
+    suspend fun setCommandTimeoutSeconds(seconds: Int) {
+        dataStore.edit { it[Keys.COMMAND_TIMEOUT_SECONDS] = seconds.coerceIn(5, 300) }
+    }
+
+    suspend fun setGithubClientId(clientId: String) {
+        dataStore.edit { it[Keys.GITHUB_CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun setToolCallingMode(providerId: String, modelId: String, mode: ToolCallingMode) {
+        val key = toolCallingModeKey(providerId, modelId)
+        if (key == "::") return
+        dataStore.edit { prefs ->
+            val updated = decodeToolCallingModes(prefs[Keys.TOOL_CALLING_MODE_BY_MODEL_JSON])
+                .mapValues { it.value.name }
+                .toMutableMap()
+            updated[key] = mode.name
+            prefs[Keys.TOOL_CALLING_MODE_BY_MODEL_JSON] = json.encodeToString(updated)
+        }
+    }
+
     private fun decodeFallbackOrder(raw: String?): List<FallbackModelTarget> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<FallbackModelTarget>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun decodeLastModelPerProvider(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    private fun decodeToolCallingModes(raw: String?): Map<String, ToolCallingMode> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val decoded = runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+        return decoded.mapNotNull { (key, value) ->
+            val mode = runCatching { ToolCallingMode.valueOf(value) }.getOrNull() ?: return@mapNotNull null
+            key to mode
+        }.toMap()
+    }
+
+    companion object {
+        fun toolCallingModeKey(providerId: String, modelId: String): String =
+            "${providerId.trim()}::${modelId.trim()}"
     }
 }

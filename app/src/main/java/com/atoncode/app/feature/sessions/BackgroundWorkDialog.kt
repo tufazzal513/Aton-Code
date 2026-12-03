@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,16 +54,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.atoncode.app.core.background.AgentBackgroundNotificationHelper
+import com.atoncode.app.core.termux.TermuxAccessLevel
+import com.atoncode.app.core.termux.TermuxBridge
+import com.atoncode.app.core.termux.TermuxCommandSpec
+import com.atoncode.app.core.termux.TermuxEnvironmentStatus
+import com.atoncode.app.core.termux.TermuxStatus
+import com.atoncode.app.core.ui.components.TermuxSetupModalDialog
 import com.atoncode.app.core.ui.theme.LocalAtonColors
 import com.example.R
+import kotlinx.coroutines.launch
 
 data class BackgroundPermissionStatus(
     val notificationsGranted: Boolean,
     val batteryUnrestricted: Boolean,
-    val allFilesAccessGranted: Boolean
+    val allFilesAccessGranted: Boolean = true
 ) {
     val allDetectableGranted: Boolean
-        get() = notificationsGranted && batteryUnrestricted && allFilesAccessGranted
+        get() = notificationsGranted && batteryUnrestricted
 }
 
 fun readBackgroundPermissionStatus(context: Context): BackgroundPermissionStatus {
@@ -73,27 +79,45 @@ fun readBackgroundPermissionStatus(context: Context): BackgroundPermissionStatus
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
     }.getOrDefault(true)
-    val allFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
-    } else {
-        true
-    }
     return BackgroundPermissionStatus(
         notificationsGranted = notifications,
         batteryUnrestricted = battery,
-        allFilesAccessGranted = allFiles
+        allFilesAccessGranted = true
     )
 }
 
 @SuppressLint("BatteryLife")
 @Composable
 fun BackgroundWorkDialog(
+    termuxBridge: TermuxBridge? = null,
+    appLanguage: String = "system",
+    termuxAccessLevel: TermuxAccessLevel = TermuxAccessLevel.READ_WRITE,
+    onSelectTermuxAccessLevel: (TermuxAccessLevel) -> Unit = {},
     onLater: () -> Unit,
     onCompleted: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val bridge = remember(termuxBridge, context) { termuxBridge ?: TermuxBridge(context.applicationContext) }
     var status by remember { mutableStateOf(readBackgroundPermissionStatus(context)) }
+    var termuxStatus by remember { mutableStateOf<TermuxEnvironmentStatus?>(null) }
+    var isCheckingTermux by remember { mutableStateOf(false) }
+    var isInstallingPkgs by remember { mutableStateOf(false) }
+    var pkgInstallOutput by remember { mutableStateOf<String?>(null) }
+    var showTermuxWizard by remember { mutableStateOf(false) }
+
+    fun refreshTermux(probe: Boolean) {
+        scope.launch {
+            isCheckingTermux = true
+            termuxStatus = bridge.status(workDir = null, probeExternalApps = probe)
+            isCheckingTermux = false
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        refreshTermux(probe = false)
+    }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -111,6 +135,7 @@ fun BackgroundWorkDialog(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 status = readBackgroundPermissionStatus(context)
+                refreshTermux(probe = showTermuxWizard)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -153,17 +178,6 @@ fun BackgroundWorkDialog(
         )
         val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         launchWithFallback(primary, fallback)
-    }
-
-    fun requestAllFilesAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val primary = Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:${context.packageName}")
-            )
-            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-            launchWithFallback(primary, fallback)
-        }
     }
 
     fun openAppSettings() {
@@ -229,15 +243,6 @@ fun BackgroundWorkDialog(
                     )
 
                     BackgroundPermissionRow(
-                        title = "All files access",
-                        description = "Lets the agent read and write your project folders on internal storage or the SD card.",
-                        granted = status.allFilesAccessGranted,
-                        buttonLabel = "Allow",
-                        testTag = "bg_perm_all_files",
-                        onAction = ::requestAllFilesAccess
-                    )
-
-                    BackgroundPermissionRow(
                         title = "Auto-start / background activity",
                         description = "On Xiaomi, Oppo, Vivo, Realme, Samsung and similar phones also enable Auto-start, set Battery to \"No restrictions\" and keep the app out of \"sleeping apps\". This cannot be detected, so please check it once.",
                         granted = false,
@@ -245,6 +250,23 @@ fun BackgroundWorkDialog(
                         buttonLabel = "Open app settings",
                         testTag = "bg_perm_app_settings",
                         onAction = ::openAppSettings
+                    )
+
+                    val termuxReady = termuxStatus?.status == TermuxStatus.READY
+                    BackgroundPermissionRow(
+                        title = "Connect Termux (optional)",
+                        description = when (termuxStatus?.status) {
+                            TermuxStatus.READY -> "Connected (${termuxStatus?.versionName ?: "ready"}). Python, Git & Node commands run inside Termux."
+                            TermuxStatus.NOT_INSTALLED -> "Run Python, Git, Node.js & pkg inside the real Termux app. Not installed yet."
+                            else -> "Optional: connect the real Termux app so ATON can run Python, Git, Node & pkg commands."
+                        },
+                        granted = termuxReady,
+                        buttonLabel = "Set up",
+                        testTag = "bg_perm_connect_termux",
+                        onAction = {
+                            refreshTermux(probe = true)
+                            showTermuxWizard = true
+                        }
                     )
                 }
 
@@ -267,7 +289,6 @@ fun BackgroundWorkDialog(
                             when {
                                 !status.notificationsGranted -> requestNotifications()
                                 !status.batteryUnrestricted -> requestBatteryOptimization()
-                                !status.allFilesAccessGranted -> requestAllFilesAccess()
                                 else -> onCompleted()
                             }
                         },
@@ -281,6 +302,40 @@ fun BackgroundWorkDialog(
                 }
             }
         }
+    }
+
+    if (showTermuxWizard) {
+        TermuxSetupModalDialog(
+            status = termuxStatus,
+            accessLevel = termuxAccessLevel,
+            appLanguage = appLanguage,
+            isChecking = isCheckingTermux,
+            isInstallingPackages = isInstallingPkgs,
+            packageInstallMessage = pkgInstallOutput,
+            onRecheck = { refreshTermux(probe = true) },
+            onOpenTermux = { bridge.openTermux() },
+            onInstallPackages = {
+                scope.launch {
+                    isInstallingPkgs = true
+                    pkgInstallOutput = "Installing python, git, nodejs in Termux…"
+                    val res = bridge.run(
+                        command = TermuxCommandSpec.DEFAULT_DEV_PACKAGES_CMD,
+                        workDir = TermuxCommandSpec.TERMUX_HOME_PATH,
+                        background = true,
+                        timeoutSec = 300
+                    )
+                    pkgInstallOutput = if (res.isSuccess) {
+                        "Installed python, git and nodejs."
+                    } else {
+                        res.errorMessage ?: res.stderr.ifBlank { "Package install failed." }
+                    }
+                    isInstallingPkgs = false
+                    refreshTermux(probe = true)
+                }
+            },
+            onSelectAccessLevel = onSelectTermuxAccessLevel,
+            onDismiss = { showTermuxWizard = false }
+        )
     }
 }
 

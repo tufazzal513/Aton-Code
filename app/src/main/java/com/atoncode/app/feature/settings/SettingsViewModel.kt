@@ -7,6 +7,7 @@ import com.atoncode.app.core.commands.CommandTemplateParser
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.BackgroundTaskEntity
 import com.atoncode.app.core.database.CustomCommandEntity
+import com.atoncode.app.core.database.GitHubAccountEntity
 import com.atoncode.app.core.database.McpServerEntity
 import com.atoncode.app.core.database.ModelEntity
 import com.atoncode.app.core.database.PermissionRuleEntity
@@ -14,22 +15,32 @@ import com.atoncode.app.core.database.ProjectEntity
 import com.atoncode.app.core.database.ProviderConnectionEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.database.SkillEntity
+import com.atoncode.app.core.files.ProjectLoadedConfig
+import com.atoncode.app.core.github.GitHubDeviceCodeResponse
+import com.atoncode.app.core.github.GitHubSecretRedactor
 import com.atoncode.app.core.mcp.McpRuntimeSnapshot
 import com.atoncode.app.core.mcp.McpToolPermissionOverride
 import com.atoncode.app.core.mcp.McpToolRegistry
 import com.atoncode.app.core.mcp.McpTransportType
+import com.atoncode.app.core.termux.TermuxAccessLevel
+import com.atoncode.app.core.termux.TermuxBridge
+import com.atoncode.app.core.termux.TermuxCommandSpec
+import com.atoncode.app.core.termux.TermuxEnvironmentStatus
+import com.atoncode.app.core.termux.TermuxReleaseCheckResult
+import com.atoncode.app.data.preferences.AiResponseLanguage
 import com.atoncode.app.data.preferences.FallbackModelTarget
 import com.atoncode.app.data.preferences.UserPreferences
 import com.atoncode.app.data.preferences.UserPreferencesRepository
 import com.atoncode.app.data.repository.AtonRepository
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ApiProtocol
+import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionCategory
 import com.atoncode.app.domain.model.PermissionDecision
 import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
-import com.atoncode.app.domain.model.TerminalApprovalMode
 import com.atoncode.app.domain.model.ThemeMode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,11 +62,28 @@ data class SettingsUiState(
     val mcpSnapshots: Map<String, McpRuntimeSnapshot> = emptyMap(),
     val backgroundTasks: List<BackgroundTaskEntity> = emptyList(),
     val projects: List<ProjectEntity> = emptyList(),
+    val projectPermissionRules: List<PermissionRuleEntity> = emptyList(),
+    val projectCustomCommands: List<CustomCommandEntity> = emptyList(),
+    val projectSkills: List<SkillEntity> = emptyList(),
     val isTestingConnection: Boolean = false,
     val fetchingModelsProviderId: String? = null,
+    val importProgress: Pair<Int, Int>? = null,
     val statusMessage: String? = null,
     val webSearchTestStatus: String? = null,
-    val mcpInspectOutput: String? = null
+    val mcpInspectOutput: String? = null,
+    val termuxStatus: TermuxEnvironmentStatus? = null,
+    val termuxRelease: TermuxReleaseCheckResult? = null,
+    val isCheckingTermux: Boolean = false,
+    val isInstallingTermuxPkgs: Boolean = false,
+    val termuxPackageOutput: String? = null,
+    val gitHubActiveAccount: GitHubAccountEntity? = null,
+    val isVerifyingGitHubPat: Boolean = false,
+    val gitHubPatError: String? = null,
+    val gitHubDeviceCode: GitHubDeviceCodeResponse? = null,
+    val isPollingGitHubDevice: Boolean = false,
+    val gitHubAuthError: String? = null,
+    val storageStatus: com.atoncode.app.data.repository.WorkspaceStorageStatus =
+        com.atoncode.app.data.repository.WorkspaceStorageStatus()
 )
 
 class SettingsViewModel(
@@ -65,7 +93,32 @@ class SettingsViewModel(
 
     private val asyncState = MutableStateFlow(Pair<Boolean, String?>(false, null))
     private val fetchingModelsState = MutableStateFlow<String?>(null)
+    private val importProgressState = MutableStateFlow<Pair<Int, Int>?>(null)
     private val phase7InspectState = MutableStateFlow(Pair<String?, String?>(null, null))
+    private val projectConfigState = MutableStateFlow(ProjectLoadedConfig())
+    private val termuxBundleState = MutableStateFlow(TermuxSettingsBundle())
+    private val githubAuthBundleState = MutableStateFlow(GitHubSettingsBundle())
+    private var gitHubDevicePollJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val canProbe = repository.termuxBridge?.hasRunCommandPermission() == true
+            repository.refreshTermuxStatus(workDir = null, probe = canProbe)
+        }
+        viewModelScope.launch {
+            combine(
+                repository.activeProjectId,
+                repository.sessions,
+                repository.projects
+            ) { activePid, sessions, projects ->
+                activePid
+                    ?: sessions.firstOrNull { !it.projectId.isNullOrBlank() }?.projectId
+                    ?: projects.maxByOrNull { it.lastOpenedAt }?.id
+            }.collect { targetProjectId ->
+                projectConfigState.value = repository.loadProjectConfig(targetProjectId)
+            }
+        }
+    }
 
     private val configFlows = combine(
         preferencesRepository.preferencesFlow,
@@ -97,7 +150,33 @@ class SettingsViewModel(
         Phase7RuntimeBundle(snaps, bgTasks, projects, inspectPair.first, inspectPair.second, fetchingId)
     }
 
-    val uiState: StateFlow<SettingsUiState> = combine(configFlows, toolFlows, phase7RuntimeFlows) { cfg, tools, p7 ->
+    private val gitHubFlow = combine(
+        repository.gitHubRepository.authManager.activeAccountFlow,
+        githubAuthBundleState
+    ) { activeAccount, authBundle ->
+        activeAccount to authBundle
+    }
+
+    private val extraMetaFlow = combine(
+        projectConfigState,
+        importProgressState,
+        termuxBundleState,
+        gitHubFlow,
+        repository.termuxRuntimeState
+    ) { projCfg, importProgress, termuxBundle, ghPair, termuxRuntime ->
+        ExtraMetaBundle(projCfg, importProgress, termuxBundle, ghPair.first, ghPair.second, termuxRuntime)
+    }
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        configFlows,
+        toolFlows,
+        phase7RuntimeFlows,
+        extraMetaFlow,
+        repository.workspaceStorageStatus
+    ) { cfg, tools, p7, extra, storageStatus ->
+        val termux = extra.termux
+        val termuxRuntime = extra.termuxRuntime
+        val ghBundle = extra.gitHubBundle
         SettingsUiState(
             preferences = cfg.prefs,
             providers = cfg.providers,
@@ -111,20 +190,63 @@ class SettingsViewModel(
             mcpSnapshots = p7.mcpSnapshots,
             backgroundTasks = p7.backgroundTasks,
             projects = p7.projects,
+            projectPermissionRules = extra.projectConfig.permissionRules,
+            projectCustomCommands = extra.projectConfig.commands,
+            projectSkills = extra.projectConfig.skills,
             isTestingConnection = tools.isTesting,
             fetchingModelsProviderId = p7.fetchingModelsProviderId,
+            importProgress = extra.importProgress,
             statusMessage = tools.statusMessage,
             webSearchTestStatus = p7.webSearchTestStatus,
-            mcpInspectOutput = p7.mcpInspectOutput
+            mcpInspectOutput = p7.mcpInspectOutput,
+            termuxStatus = termuxRuntime.status,
+            termuxRelease = termux.release,
+            isCheckingTermux = termuxRuntime.isChecking || termux.isChecking,
+            isInstallingTermuxPkgs = termux.isInstallingPkgs,
+            termuxPackageOutput = termux.packageOutput,
+            gitHubActiveAccount = extra.gitHubActiveAccount,
+            isVerifyingGitHubPat = ghBundle.isVerifyingPat,
+            gitHubPatError = ghBundle.patError,
+            gitHubDeviceCode = ghBundle.deviceCode,
+            isPollingGitHubDevice = ghBundle.isPollingDevice,
+            gitHubAuthError = ghBundle.authError,
+            storageStatus = storageStatus
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = SettingsUiState()
+        initialValue = SettingsUiState(storageStatus = repository.workspaceStorageStatus.value)
     )
 
     val mcpToolRegistry: McpToolRegistry
         get() = repository.mcpServerManager.toolRegistry
+
+    val termuxBridge: TermuxBridge?
+        get() = repository.termuxBridge
+
+    private data class ExtraMetaBundle(
+        val projectConfig: ProjectLoadedConfig,
+        val importProgress: Pair<Int, Int>?,
+        val termux: TermuxSettingsBundle,
+        val gitHubActiveAccount: GitHubAccountEntity?,
+        val gitHubBundle: GitHubSettingsBundle,
+        val termuxRuntime: com.atoncode.app.data.repository.TermuxRuntimeState
+    )
+
+    private data class GitHubSettingsBundle(
+        val isVerifyingPat: Boolean = false,
+        val patError: String? = null,
+        val deviceCode: GitHubDeviceCodeResponse? = null,
+        val isPollingDevice: Boolean = false,
+        val authError: String? = null
+    )
+
+    private data class TermuxSettingsBundle(
+        val release: TermuxReleaseCheckResult? = null,
+        val isChecking: Boolean = false,
+        val isInstallingPkgs: Boolean = false,
+        val packageOutput: String? = null
+    )
 
     fun hasNotificationPermission(): Boolean =
         repository.backgroundCoordinator?.hasNotificationPermission() ?: true
@@ -159,6 +281,225 @@ class SettingsViewModel(
         viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
     }
 
+    fun setAppLanguage(languageCode: String) {
+        viewModelScope.launch { preferencesRepository.setAppLanguage(languageCode) }
+    }
+
+    fun setAutoApproveCommands(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAutoApproveCommands(enabled) }
+    }
+
+    fun setCommandTimeoutSeconds(seconds: Int) {
+        viewModelScope.launch { preferencesRepository.setCommandTimeoutSeconds(seconds) }
+    }
+
+    fun setGitHubClientId(clientId: String) {
+        viewModelScope.launch { preferencesRepository.setGithubClientId(clientId) }
+    }
+
+    fun connectGitHubWithPat(rawToken: String) {
+        viewModelScope.launch {
+            githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                isVerifyingPat = true,
+                patError = null
+            )
+            val res = repository.gitHubRepository.authManager.connectWithPat(rawToken)
+            res.fold(
+                onSuccess = { authRes ->
+                    githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                        isVerifyingPat = false,
+                        patError = null
+                    )
+                    asyncState.value = asyncState.value.copy(
+                        second = "Connected to GitHub as @${authRes.profile.login}"
+                    )
+                },
+                onFailure = { err ->
+                    val safeMsg = GitHubSecretRedactor.redact(err.message ?: "Unable to verify GitHub token.")
+                    githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                        isVerifyingPat = false,
+                        patError = safeMsg
+                    )
+                }
+            )
+        }
+    }
+
+    fun startGitHubDeviceFlow(clientId: String) {
+        val cleanClientId = clientId.trim()
+        if (cleanClientId.isEmpty()) {
+            githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                authError = "Enter a GitHub OAuth Client ID first."
+            )
+            return
+        }
+        gitHubDevicePollJob?.cancel()
+        gitHubDevicePollJob = viewModelScope.launch {
+            preferencesRepository.setGithubClientId(cleanClientId)
+            githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                isPollingDevice = true,
+                authError = null,
+                deviceCode = null
+            )
+            val codeRes = repository.gitHubRepository.authManager.requestDeviceCode(
+                clientId = cleanClientId,
+                scopes = listOf("repo", "read:user")
+            )
+            if (codeRes.isFailure) {
+                val safeMsg = GitHubSecretRedactor.redact(
+                    codeRes.exceptionOrNull()?.message ?: "Failed to request GitHub device code."
+                )
+                githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                    isPollingDevice = false,
+                    authError = safeMsg
+                )
+                return@launch
+            }
+            val code = codeRes.getOrThrow()
+            githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                deviceCode = code,
+                isPollingDevice = true,
+                authError = null
+            )
+            val pollRes = repository.gitHubRepository.authManager.pollDeviceAccessToken(
+                clientId = cleanClientId,
+                deviceCode = code.deviceCode,
+                initialIntervalSeconds = code.intervalSeconds,
+                expiresInSeconds = code.expiresInSeconds
+            )
+            pollRes.fold(
+                onSuccess = { authRes ->
+                    githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                        deviceCode = null,
+                        isPollingDevice = false,
+                        authError = null
+                    )
+                    asyncState.value = asyncState.value.copy(
+                        second = "Connected to GitHub as @${authRes.profile.login}"
+                    )
+                },
+                onFailure = { err ->
+                    val safeMsg = GitHubSecretRedactor.redact(
+                        err.message ?: "GitHub authorization did not complete."
+                    )
+                    githubAuthBundleState.value = githubAuthBundleState.value.copy(
+                        isPollingDevice = false,
+                        authError = safeMsg
+                    )
+                }
+            )
+        }
+    }
+
+    fun cancelGitHubDeviceFlow() {
+        gitHubDevicePollJob?.cancel()
+        gitHubDevicePollJob = null
+        githubAuthBundleState.value = githubAuthBundleState.value.copy(
+            deviceCode = null,
+            isPollingDevice = false,
+            authError = null
+        )
+    }
+
+    fun disconnectGitHub() {
+        gitHubDevicePollJob?.cancel()
+        gitHubDevicePollJob = null
+        viewModelScope.launch {
+            val activeId = repository.gitHubRepository.authManager.getActiveAccount()?.id
+            if (!activeId.isNullOrBlank()) {
+                repository.gitHubRepository.authManager.disconnectAccount(activeId)
+            }
+            repository.gitHubRepository.clearSelection()
+            githubAuthBundleState.value = GitHubSettingsBundle()
+            asyncState.value = asyncState.value.copy(second = "GitHub disconnected")
+        }
+    }
+
+    fun recheckTermux(probe: Boolean = true) {
+        viewModelScope.launch {
+            repository.refreshTermuxStatus(workDir = null, probe = probe)
+        }
+    }
+
+    fun testTermuxConnection() {
+        recheckTermux(probe = true)
+    }
+
+    fun refreshTermuxOnResume() {
+        viewModelScope.launch {
+            val canProbe = repository.termuxBridge?.hasRunCommandPermission() == true
+            repository.refreshTermuxStatus(workDir = null, probe = canProbe)
+        }
+    }
+
+    fun openTermuxApp() {
+        repository.termuxBridge?.openTermux()?.onFailure { err ->
+            asyncState.value = asyncState.value.copy(second = err.message ?: "Termux is not installed")
+        }
+    }
+
+    fun disconnectTermux() {
+        viewModelScope.launch {
+            repository.disconnectTermux()
+            termuxBundleState.value = termuxBundleState.value.copy(release = null, packageOutput = null)
+            asyncState.value = asyncState.value.copy(second = "Termux disconnected from ATON")
+        }
+    }
+
+    fun setTermuxAccessLevel(level: TermuxAccessLevel) {
+        viewModelScope.launch {
+            preferencesRepository.setTermuxAccessLevel(level)
+        }
+    }
+
+    fun setTermuxAgentEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setTermuxAgentEnabled(enabled)
+            if (enabled) {
+                repository.refreshTermuxStatus(workDir = null, probe = true)
+            }
+        }
+    }
+
+    fun installDefaultTermuxPackages() {
+        val bridge = repository.termuxBridge ?: return
+        viewModelScope.launch {
+            termuxBundleState.value = termuxBundleState.value.copy(
+                isInstallingPkgs = true,
+                packageOutput = "Running ${TermuxCommandSpec.DEFAULT_DEV_PACKAGES_CMD}…"
+            )
+            val res = bridge.run(
+                command = TermuxCommandSpec.DEFAULT_DEV_PACKAGES_CMD,
+                workDir = TermuxCommandSpec.TERMUX_HOME_PATH,
+                background = true,
+                timeoutSec = 300
+            )
+            val msg = if (res.isSuccess) {
+                "Installed python, git and nodejs."
+            } else {
+                res.errorMessage ?: res.stderr.ifBlank { "Package install failed." }
+            }
+            repository.refreshTermuxStatus(workDir = null, probe = true)
+            termuxBundleState.value = termuxBundleState.value.copy(
+                isInstallingPkgs = false,
+                packageOutput = msg
+            )
+        }
+    }
+
+    fun checkForTermuxUpdate() {
+        val bridge = repository.termuxBridge ?: return
+        viewModelScope.launch {
+            termuxBundleState.value = termuxBundleState.value.copy(isChecking = true)
+            val release = bridge.checkForTermuxAppUpdate()
+            termuxBundleState.value = termuxBundleState.value.copy(release = release, isChecking = false)
+        }
+    }
+
+    fun dismissTermuxReleaseCheck() {
+        termuxBundleState.value = termuxBundleState.value.copy(release = null)
+    }
+
     fun setDefaultAgentMode(mode: AgentMode) {
         viewModelScope.launch { preferencesRepository.setDefaultAgentMode(mode) }
     }
@@ -167,12 +508,24 @@ class SettingsViewModel(
         viewModelScope.launch { preferencesRepository.setReasoningEffort(effort) }
     }
 
-    fun setMaxIterations(iterations: Int) {
-        viewModelScope.launch { preferencesRepository.setMaxAgentIterations(iterations) }
-    }
-
     fun setContextCompactionLimit(limit: Int) {
         viewModelScope.launch { preferencesRepository.setContextCompactionLimit(limit) }
+    }
+
+    fun setMaxOutputTokens(tokens: Int) {
+        viewModelScope.launch { preferencesRepository.setMaxOutputTokens(tokens) }
+    }
+
+    fun setTemperature(temperature: Float) {
+        viewModelScope.launch { preferencesRepository.setTemperature(temperature) }
+    }
+
+    fun setContextStrategy(strategy: ContextStrategy) {
+        viewModelScope.launch { preferencesRepository.setContextStrategy(strategy) }
+    }
+
+    fun setAiResponseLanguage(language: AiResponseLanguage) {
+        viewModelScope.launch { preferencesRepository.setAiResponseLanguage(language) }
     }
 
     fun setAutoKeyFallback(enabled: Boolean) {
@@ -402,22 +755,45 @@ class SettingsViewModel(
         }
     }
 
-    suspend fun buildProvidersBackupJson(): String {
-        return repository.buildProvidersBackupJson(uiState.value.preferences.fallbackOrder)
+    suspend fun buildProvidersBackupJson(includeKeys: Boolean = false): String {
+        val prefs = uiState.value.preferences
+        return repository.buildProvidersBackupJson(
+            fallbackOrder = prefs.fallbackOrder,
+            includeKeys = includeKeys,
+            activeProviderId = prefs.defaultProviderId,
+            autoSwitch = prefs.autoKeyFallback
+        )
     }
 
     fun importProvidersBackupJson(rawJson: String) {
         viewModelScope.launch {
-            repository.importProvidersBackupJson(rawJson).fold(
-                onSuccess = { (count, importedFallback) ->
-                    if (importedFallback.isNotEmpty()) {
-                        preferencesRepository.setFallbackOrder(importedFallback)
+            importProgressState.value = 0 to 1
+            repository.importProvidersBackupJsonWithSummary(
+                rawJson = rawJson,
+                onProgress = { completed, total ->
+                    importProgressState.value = completed to total.coerceAtLeast(1)
+                }
+            ).fold(
+                onSuccess = { result ->
+                    importProgressState.value = null
+                    if (result.autoSwitch != null) {
+                        preferencesRepository.setAutoKeyFallback(result.autoSwitch)
+                    }
+                    if (!result.activeProviderId.isNullOrBlank()) {
+                        preferencesRepository.setDefaultProviderAndModel(
+                            result.activeProviderId,
+                            result.activeModelId.orEmpty()
+                        )
+                    }
+                    if (result.fallbackOrder.isNotEmpty()) {
+                        preferencesRepository.setFallbackOrder(result.fallbackOrder)
                     }
                     asyncState.value = asyncState.value.copy(
-                        second = "Imported $count provider(s) ✓"
+                        second = result.formatSummaryMessage()
                     )
                 },
                 onFailure = { err ->
+                    importProgressState.value = null
                     asyncState.value = asyncState.value.copy(
                         second = err.message ?: "Invalid backup JSON"
                     )
@@ -490,53 +866,6 @@ class SettingsViewModel(
             asyncState.value = asyncState.value.copy(second = "Workspace disconnected")
         }
     }
-
-    fun saveTerminalSettings(
-        defaultWorkingDir: String,
-        approvalMode: TerminalApprovalMode,
-        timeoutSeconds: Int,
-        outputLineLimit: Int,
-        fontSizeSp: Int,
-        historyEnabled: Boolean,
-        autoScroll: Boolean
-    ) {
-        viewModelScope.launch {
-            val trimmedDir = defaultWorkingDir.trim()
-            if (trimmedDir.isNotEmpty()) {
-                val validation = repository.terminalEngine.validateCustomDefaultDirectory(trimmedDir)
-                if (validation.isFailure) {
-                    asyncState.value = asyncState.value.copy(
-                        second = validation.exceptionOrNull()?.message ?: "Invalid terminal working directory"
-                    )
-                    return@launch
-                }
-            }
-            preferencesRepository.setTerminalDefaultWorkingDir(trimmedDir)
-            preferencesRepository.setTerminalApprovalMode(approvalMode)
-            preferencesRepository.setTerminalTimeoutSeconds(timeoutSeconds)
-            preferencesRepository.setTerminalOutputLineLimit(outputLineLimit)
-            preferencesRepository.setTerminalFontSizeSp(fontSizeSp)
-            preferencesRepository.setTerminalHistoryEnabled(historyEnabled)
-            preferencesRepository.setTerminalAutoScroll(autoScroll)
-            asyncState.value = asyncState.value.copy(second = "Terminal settings saved")
-        }
-    }
-
-    fun resetTerminalDefaults() {
-        viewModelScope.launch {
-            preferencesRepository.setTerminalDefaultWorkingDir("")
-            preferencesRepository.setTerminalApprovalMode(TerminalApprovalMode.ASK_EVERY_TIME)
-            preferencesRepository.setTerminalTimeoutSeconds(30)
-            preferencesRepository.setTerminalOutputLineLimit(1000)
-            preferencesRepository.setTerminalFontSizeSp(13)
-            preferencesRepository.setTerminalHistoryEnabled(true)
-            preferencesRepository.setTerminalAutoScroll(true)
-            asyncState.value = asyncState.value.copy(second = "Terminal settings reset to defaults")
-        }
-    }
-
-    fun defaultTerminalWorkspacePath(): String =
-        repository.terminalEngine.defaultWorkspaceDir().absolutePath
 
     fun saveCustomCommand(id: String?, name: String, desc: String, instructions: String, enabled: Boolean) {
         viewModelScope.launch {

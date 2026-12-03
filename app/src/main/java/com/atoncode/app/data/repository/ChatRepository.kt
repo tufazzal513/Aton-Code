@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import com.atoncode.app.core.agent.AgentPromptBuilder
+import com.atoncode.app.data.preferences.AiResponseLanguage
 import com.atoncode.app.data.preferences.FallbackModelTarget
 import com.atoncode.app.data.preferences.UserPreferencesRepository
 import kotlinx.serialization.json.JsonArray
@@ -45,7 +47,8 @@ sealed interface SessionStreamUpdate {
     data class StreamingText(
         val partialText: String,
         val reasoningText: String = "",
-        val assistantMessageId: String = ""
+        val assistantMessageId: String = "",
+        val thinkingElapsedSeconds: Int = 0
     ) : SessionStreamUpdate
     data class ContextPrepared(
         val includedCount: Int,
@@ -74,6 +77,7 @@ interface ChatStore {
     suspend fun getModelsForProvider(providerId: String): List<ModelEntity>
     suspend fun upsertProviderConnection(connection: ProviderConnectionEntity)
     suspend fun getFallbackOrder(): List<FallbackModelTarget> = emptyList()
+    suspend fun getAiResponseLanguage(): AiResponseLanguage = AiResponseLanguage.AUTO
 }
 
 class RoomChatStore(
@@ -104,6 +108,8 @@ class RoomChatStore(
         db.providerConnectionDao().upsert(connection)
     override suspend fun getFallbackOrder(): List<FallbackModelTarget> =
         preferencesRepository?.preferencesFlow?.first()?.fallbackOrder.orEmpty()
+    override suspend fun getAiResponseLanguage(): AiResponseLanguage =
+        preferencesRepository?.aiResponseLanguageFlow?.first() ?: AiResponseLanguage.AUTO
 }
 
 class ChatRepository(
@@ -326,6 +332,7 @@ class ChatRepository(
             temperature?.let { round(it * 100.0) / 100.0 }
         } else null
 
+        val responseLanguage = runCatching { store.getAiResponseLanguage() }.getOrDefault(AiResponseLanguage.AUTO)
         val response = adapter.completeChat(
             provider = provider,
             apiKey = rawKey,
@@ -337,7 +344,7 @@ class ChatRepository(
                         content = "Summarize the key technical decisions, file paths, constraints, and unresolved issues from this earlier conversation concisely:\n\n$transcript"
                     )
                 ),
-                systemPrompt = "You produce accurate technical conversation summaries preserving concrete symbols, files, and decisions.",
+                systemPrompt = AgentPromptBuilder.buildSummarySystemPrompt(responseLanguage),
                 stream = false,
                 temperature = effectiveTemperature,
                 maxTokens = effectiveMaxTokens
@@ -467,7 +474,8 @@ class ChatRepository(
             return@flow
         }
 
-        val systemPrompt = buildSystemPrompt(session)
+        val responseLanguage = runCatching { store.getAiResponseLanguage() }.getOrDefault(AiResponseLanguage.AUTO)
+        val systemPrompt = buildSystemPrompt(session, responseLanguage)
         val allMessages = store.getMessagesForSession(sessionId)
         val contextSourceMessages = if (continueTargetMessage != null) {
             val targetIdx = allMessages.indexOfFirst { it.id == continueTargetMessage.id }
@@ -737,16 +745,28 @@ class ChatRepository(
 
                 accumulated.clear()
                 val reasoningAccum = StringBuilder()
+                var thinkingStartMs: Long? = null
                 var streamUsage: TokenUsage? = null
                 var streamError: ProviderError? = null
                 var lastDbFlushMs = 0L
+
+                fun currentThinkingSec(): Int = thinkingStartMs?.let {
+                    ((System.currentTimeMillis() - it).coerceAtLeast(0L) / 1000L).toInt()
+                } ?: 0
 
                 activeAdapter.streamChat(activeProvider, rawKey, activeRequest).collect { ev ->
                     when (ev) {
                         is ChatStreamEvent.TextDelta -> {
                             accumulated.append(ev.text)
                             val partial = existingPrefix + accumulated.toString()
-                            emit(SessionStreamUpdate.StreamingText(partial, reasoningAccum.toString(), assistantMsgId))
+                            emit(
+                                SessionStreamUpdate.StreamingText(
+                                    partialText = partial,
+                                    reasoningText = reasoningAccum.toString(),
+                                    assistantMessageId = assistantMsgId,
+                                    thinkingElapsedSeconds = currentThinkingSec()
+                                )
+                            )
                             val t = System.currentTimeMillis()
                             if (t - lastDbFlushMs >= DB_FLUSH_INTERVAL_MS) {
                                 store.updateStreamingContent(assistantMsgId, partial, MessageStatus.STREAMING)
@@ -754,8 +774,18 @@ class ChatRepository(
                             }
                         }
                         is ChatStreamEvent.ReasoningDelta -> {
+                            if (ev.text.isNotEmpty() && thinkingStartMs == null) {
+                                thinkingStartMs = System.currentTimeMillis()
+                            }
                             reasoningAccum.append(ev.text)
-                            emit(SessionStreamUpdate.StreamingText(existingPrefix + accumulated.toString(), reasoningAccum.toString(), assistantMsgId))
+                            emit(
+                                SessionStreamUpdate.StreamingText(
+                                    partialText = existingPrefix + accumulated.toString(),
+                                    reasoningText = reasoningAccum.toString(),
+                                    assistantMessageId = assistantMsgId,
+                                    thinkingElapsedSeconds = currentThinkingSec()
+                                )
+                            )
                         }
                         is ChatStreamEvent.ToolCallDelta -> Unit
                         is ChatStreamEvent.Usage -> {
@@ -820,6 +850,19 @@ class ChatRepository(
                                 } else {
                                     continueTargetMessage?.totalTokens
                                 }
+                                val savedThinkingText = reasoningAccum.toString().trim().takeIf { it.isNotEmpty() }
+                                val savedThinkingSec = currentThinkingSec().takeIf { it > 0 }
+                                val finalizedMetadataJson = buildNonSecretMetadataJson(
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
+                                    protocol = activeProvider.protocol,
+                                    includedMessages = activeContextBuild.includedCount,
+                                    omittedMessages = activeContextBuild.omittedCount,
+                                    attachmentCount = attachments.size,
+                                    fallbackNotices = fallbackNotices,
+                                    thinkingText = savedThinkingText,
+                                    thinkingSeconds = savedThinkingSec
+                                )
                                 val assistantMsg = MessageEntity(
                                     id = assistantMsgId,
                                     sessionId = sessionId,
@@ -832,7 +875,7 @@ class ChatRepository(
                                     inputTokens = mergedInput,
                                     outputTokens = mergedOutput,
                                     totalTokens = mergedTotal,
-                                    requestMetadataJson = activeMetadataJson,
+                                    requestMetadataJson = finalizedMetadataJson,
                                     createdAt = assistantCreatedAt
                                 )
                                 store.upsertMessage(assistantMsg)
@@ -941,20 +984,24 @@ class ChatRepository(
                         if (switched) continue
                     }
 
+                    val cleanErrorMsg = com.atoncode.app.core.ai.ProviderErrorClassifier.sanitizeErrorString(
+                        err.message,
+                        "${err.type.userTitle}."
+                    )
                     val errMsg = finalizeAssistantError(
                         messageId = assistantMsgId,
                         sessionId = sessionId,
                         providerId = activeProvider.id,
                         modelId = activeModel,
                         partialContent = existingPrefix + accumulated.toString(),
-                        errorMessage = err.message,
+                        errorMessage = cleanErrorMsg,
                         errorType = err.type.name,
                         usage = streamUsage,
                         metadataJson = activeMetadataJson,
                         createdAt = assistantCreatedAt
                     )
                     refreshSessionStats(sessionId, triggerUserMessage.content)
-                    emit(SessionStreamUpdate.Failed(err.message))
+                    emit(SessionStreamUpdate.Failed(cleanErrorMsg))
                     emit(SessionStreamUpdate.Finished(errMsg, streamUsage))
                     finalized = true
                 }
@@ -1057,15 +1104,14 @@ class ChatRepository(
         )
     }
 
-    private fun buildSystemPrompt(session: SessionEntity): String = buildString {
-        append("You are ATON CODE, an Android coding assistant operating in ${session.agentMode} mode.")
-        if (!session.projectName.isNullOrBlank()) {
-            append(" Active project: ${session.projectName}.")
-        }
-        if (session.agentMode == AgentMode.PLAN.name) {
-            append(" Do not propose destructive mutations; analyze and outline a clear plan.")
-        }
-    }
+    private fun buildSystemPrompt(
+        session: SessionEntity,
+        language: AiResponseLanguage = AiResponseLanguage.AUTO
+    ): String = AgentPromptBuilder.buildChatSystemPrompt(
+        agentMode = session.agentMode,
+        projectName = session.projectName,
+        language = language
+    )
 
     private fun formatAttachmentSummary(attachments: List<ChatImageAttachment>): String? {
         if (attachments.isEmpty()) return null
@@ -1085,7 +1131,9 @@ class ChatRepository(
         includedMessages: Int,
         omittedMessages: Int,
         attachmentCount: Int,
-        fallbackNotices: List<String> = emptyList()
+        fallbackNotices: List<String> = emptyList(),
+        thinkingText: String? = null,
+        thinkingSeconds: Int? = null
     ): String {
         val obj = buildJsonObject {
             put("providerId", providerId)
@@ -1096,6 +1144,12 @@ class ChatRepository(
             put("attachments", attachmentCount)
             if (fallbackNotices.isNotEmpty()) {
                 put("fallbackNotices", JsonArray(fallbackNotices.map { JsonPrimitive(it) }))
+            }
+            if (!thinkingText.isNullOrBlank()) {
+                put("thinkingText", thinkingText)
+            }
+            if (thinkingSeconds != null && thinkingSeconds > 0) {
+                put("thinkingSeconds", thinkingSeconds)
             }
         }
         return obj.toString()

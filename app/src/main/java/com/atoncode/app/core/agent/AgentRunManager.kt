@@ -5,21 +5,23 @@ import com.atoncode.app.core.ai.ChatImageAttachment
 import com.atoncode.app.core.ai.ProviderAdapterRegistry
 import com.atoncode.app.core.background.BackgroundExecutionCoordinator
 import com.atoncode.app.core.commands.ResolvedCommandContext
-import com.atoncode.app.core.database.AgentTaskEntity
-import com.atoncode.app.core.database.AgentTaskStatus
 import com.atoncode.app.core.database.BackgroundTaskStatus
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.MessageStatus
+import com.atoncode.app.core.database.PermissionRuleEntity
+import com.atoncode.app.core.database.SkillEntity
 import com.atoncode.app.core.files.ProjectStorageOperations
 import com.atoncode.app.core.mcp.McpServerManager
 import com.atoncode.app.core.search.WebSearchRepository
 import com.atoncode.app.core.skills.SkillExecutionContext
 import com.atoncode.app.core.skills.SkillRepository
 import com.atoncode.app.core.terminal.TerminalEngine
+import com.atoncode.app.data.preferences.AiResponseLanguage
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionDecision
 import com.atoncode.app.domain.model.PermissionMode
+import com.atoncode.app.domain.model.ToolCallingMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -35,8 +37,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Coordinates active agent tasks across sessions, manages live [AgentState],
- * suspends cleanly for interactive permission/diff approvals, and exposes undo/rollback operations.
+ * Coordinates active agent runs across sessions, manages live [AgentState],
+ * and suspends cleanly for interactive permission/diff approvals.
  */
 class AgentRunManager(
     private val store: AgentStore,
@@ -45,24 +47,38 @@ class AgentRunManager(
     private val storageResolver: suspend (projectId: String) -> ProjectStorageOperations?,
     private val keySelectionManager: ApiKeySelectionManager = ApiKeySelectionManager(),
     private val terminalEngine: TerminalEngine? = null,
+    private val termuxGateway: TermuxAgentGateway? = null,
     private val skillRepository: SkillRepository? = null,
     private val webSearchRepository: WebSearchRepository? = null,
     private val mcpServerManager: McpServerManager? = null,
     private val backgroundCoordinator: BackgroundExecutionCoordinator? = null,
     private val backgroundPrefsProvider: suspend () -> Pair<Boolean, Boolean> = { true to true },
     private val gitHubRepository: com.atoncode.app.core.github.GitHubRepository? = null,
+    private val projectRulesProvider: suspend (String?) -> List<PermissionRuleEntity> = { emptyList() },
+    private val projectSkillsProvider: suspend (String?) -> List<SkillEntity> = { emptyList() },
+    private val projectCreator: (suspend (sessionId: String, name: String, template: String?, description: String?) -> Result<CreatedProjectWorkspaceInfo>)? = null,
+    private val projectImporter: (suspend (sessionId: String, sourcePath: String, newName: String?, skipGitObjects: Boolean) -> Result<ImportedProjectWorkspaceInfo>)? = null,
+    private val workspaceRootProvider: (() -> String)? = null,
+    private val commandPrefsProvider: suspend () -> Pair<Boolean, Int> = { false to 60 },
+    private val toolCallingModeProvider: suspend (providerId: String, modelId: String) -> ToolCallingMode = { _, _ -> ToolCallingMode.AUTO },
+    private val onToolCallingModeAutoSwitched: (suspend (providerId: String, modelId: String, mode: ToolCallingMode) -> Unit)? = null,
+    private val aiResponseLanguageProvider: suspend () -> AiResponseLanguage = { AiResponseLanguage.AUTO },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
-    val toolRegistry = AgentToolRegistry(terminalEngine = terminalEngine)
+    val toolRegistry = AgentToolRegistry(
+        terminalEngine = terminalEngine,
+        termuxGateway = termuxGateway,
+        includeWorkspaceShellTools = true
+    )
     val permissionManager = AgentPermissionManager(
         rulesProvider = { store.getPermissionRules() },
         ruleSaver = { store.upsertPermissionRule(it) },
         gitHubPermissionManager = gitHubRepository?.permissionManager,
         gitHubPermissionModeProvider = {
             gitHubRepository?.currentPermissionMode() ?: com.atoncode.app.core.github.GitHubPermissionMode.ASK_EVERY_TIME
-        }
+        },
+        projectRulesProvider = projectRulesProvider
     )
-    val undoManager = AgentUndoManager(store)
     val toolExecutor = AgentToolExecutor(
         registry = toolRegistry,
         store = store,
@@ -91,11 +107,23 @@ class AgentRunManager(
         keySelectionManager = keySelectionManager
     )
 
+    data class StreamingReasoningPreview(
+        val assistantMessageId: String,
+        val text: String,
+        val elapsedSeconds: Int
+    )
+
     private val _agentStates = MutableStateFlow<Map<String, AgentState>>(emptyMap())
     val agentStates: StateFlow<Map<String, AgentState>> = _agentStates.asStateFlow()
 
     private val _streamingPreviewBySession = MutableStateFlow<Map<String, Pair<String, String>>>(emptyMap())
     val streamingPreviewBySession: StateFlow<Map<String, Pair<String, String>>> = _streamingPreviewBySession.asStateFlow()
+
+    private val _streamingReasoningBySession = MutableStateFlow<Map<String, StreamingReasoningPreview>>(emptyMap())
+    val streamingReasoningBySession: StateFlow<Map<String, StreamingReasoningPreview>> = _streamingReasoningBySession.asStateFlow()
+
+    private val _activeStreamingMessageIdBySession = MutableStateFlow<Map<String, String>>(emptyMap())
+    val activeStreamingMessageIdBySession: StateFlow<Map<String, String>> = _activeStreamingMessageIdBySession.asStateFlow()
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pendingApprovals = ConcurrentHashMap<String, CompletableDeferred<PermissionDecision>>()
@@ -115,14 +143,14 @@ class AgentRunManager(
         prompt: String,
         attachments: List<ChatImageAttachment> = emptyList(),
         permissionMode: PermissionMode = PermissionMode.ASK_EVERY_TIME,
-        maxIterations: Int = 15,
         autoFallbackEnabled: Boolean = true,
         maxHistoryMessages: Int = 12,
         contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
         maxOutputTokens: Int = 1024,
         temperature: Float? = 0.2f,
         visibleUserMessage: String? = null,
-        resolvedCommand: ResolvedCommandContext? = null
+        resolvedCommand: ResolvedCommandContext? = null,
+        insertUserMessage: Boolean = true
     ) {
         if (activeJobs[sessionId]?.isActive == true) return
         val job = scope.launch {
@@ -130,80 +158,30 @@ class AgentRunManager(
             val attachmentSummary = if (attachments.isEmpty()) null else {
                 "${attachments.size} image${if (attachments.size == 1) "" else "s"}: ${attachments.joinToString(", ") { it.displayName }}"
             }
-            store.upsertMessage(
-                MessageEntity(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sessionId,
-                    role = "user",
-                    content = visibleUserMessage?.takeIf { it.isNotBlank() } ?: prompt,
-                    attachmentSummary = attachmentSummary,
-                    status = MessageStatus.COMPLETED,
-                    createdAt = now
+            if (insertUserMessage) {
+                store.upsertMessage(
+                    MessageEntity(
+                        id = UUID.randomUUID().toString(),
+                        sessionId = sessionId,
+                        role = "user",
+                        content = visibleUserMessage?.takeIf { it.isNotBlank() } ?: prompt,
+                        attachmentSummary = attachmentSummary,
+                        status = MessageStatus.COMPLETED,
+                        createdAt = now
+                    )
                 )
-            )
+            }
             launchLoopInternal(
                 sessionId = sessionId,
                 prompt = prompt,
                 attachments = attachments,
                 permissionMode = permissionMode,
-                maxIterations = maxIterations,
                 autoFallbackEnabled = autoFallbackEnabled,
                 maxHistoryMessages = maxHistoryMessages,
                 contextStrategy = contextStrategy,
                 maxOutputTokens = maxOutputTokens,
                 temperature = temperature,
                 resolvedCommand = resolvedCommand
-            )
-        }
-        activeJobs[sessionId] = job
-    }
-
-    fun approvePlanAndExecuteBuild(
-        sessionId: String,
-        planTask: AgentTaskEntity,
-        permissionMode: PermissionMode,
-        maxIterations: Int,
-        autoFallbackEnabled: Boolean,
-        maxHistoryMessages: Int,
-        contextStrategy: ContextStrategy,
-        maxOutputTokens: Int = 1024,
-        temperature: Float? = 0.2f
-    ) {
-        if (activeJobs[sessionId]?.isActive == true) return
-        val job = scope.launch {
-            val session = store.getSession(sessionId) ?: return@launch
-            store.upsertSession(session.copy(agentMode = AgentMode.BUILD.name, updatedAt = System.currentTimeMillis()))
-            val buildPrompt = buildString {
-                appendLine("Approved plan from Plan Mode. Switch to BUILD mode and implement the approved plan safely inside the project:")
-                appendLine("Original task: ${planTask.taskDescription}")
-                planTask.planText?.let {
-                    appendLine()
-                    appendLine("Approved Plan:")
-                    appendLine(it.take(4000))
-                }
-            }
-            store.upsertMessage(
-                MessageEntity(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sessionId,
-                    role = "user",
-                    content = "Approved plan — execute changes in Build Mode.",
-                    status = MessageStatus.COMPLETED,
-                    createdAt = System.currentTimeMillis()
-                )
-            )
-            launchLoopInternal(
-                sessionId = sessionId,
-                prompt = buildPrompt,
-                attachments = emptyList(),
-                permissionMode = permissionMode,
-                maxIterations = maxIterations,
-                autoFallbackEnabled = autoFallbackEnabled,
-                maxHistoryMessages = maxHistoryMessages,
-                contextStrategy = contextStrategy,
-                maxOutputTokens = maxOutputTokens,
-                temperature = temperature,
-                forcedMode = AgentMode.BUILD
             )
         }
         activeJobs[sessionId] = job
@@ -235,33 +213,8 @@ class AgentRunManager(
             )
         }
         _streamingPreviewBySession.update { it - sessionId }
-    }
-
-    suspend fun undoLastChange(sessionId: String): UndoResult {
-        val session = store.getSession(sessionId)
-            ?: return UndoResult.Failure("", "", "Session not found.")
-        val projectId = session.projectId
-            ?: return UndoResult.Failure("", "", "No project attached to this session.")
-        val storage = storageResolver(projectId)
-            ?: return UndoResult.Failure("", "", "Project folder permission is unavailable. Re-select the project folder.")
-        return undoManager.undoLastForSession(sessionId, storage)
-    }
-
-    suspend fun undoSpecificChange(sessionId: String, changeId: String): UndoResult {
-        val session = store.getSession(sessionId)
-            ?: return UndoResult.Failure(changeId, "", "Session not found.")
-        val projectId = session.projectId
-            ?: return UndoResult.Failure(changeId, "", "No project attached to this session.")
-        val storage = storageResolver(projectId)
-            ?: return UndoResult.Failure(changeId, "", "Project folder permission is unavailable.")
-        return undoManager.undoChange(changeId, storage)
-    }
-
-    suspend fun rollbackTask(sessionId: String, taskId: String): Result<RollbackReport> = runCatching {
-        val session = store.getSession(sessionId) ?: error("Session not found.")
-        val projectId = session.projectId ?: error("No project attached to this session.")
-        val storage = storageResolver(projectId) ?: error("Project folder permission is unavailable.")
-        undoManager.rollbackTask(taskId, storage)
+        _streamingReasoningBySession.update { it - sessionId }
+        _activeStreamingMessageIdBySession.update { it - sessionId }
     }
 
     private suspend fun launchLoopInternal(
@@ -269,7 +222,6 @@ class AgentRunManager(
         prompt: String,
         attachments: List<ChatImageAttachment>,
         permissionMode: PermissionMode,
-        maxIterations: Int,
         autoFallbackEnabled: Boolean,
         maxHistoryMessages: Int,
         contextStrategy: ContextStrategy,
@@ -284,13 +236,25 @@ class AgentRunManager(
         val storage = session.projectId?.let { storageResolver(it) }
         val taskId = UUID.randomUUID().toString()
 
+        val projectSkills = runCatching {
+            projectSkillsProvider(project?.id ?: session.projectId)
+        }.getOrDefault(emptyList())
+        val skillCtx = SkillExecutionContext(
+            userPrompt = prompt,
+            projectName = project?.name ?: session.projectName,
+            projectDescription = project?.description
+        )
         val activeSkills = skillRepository?.resolveActiveSkills(
-            SkillExecutionContext(
-                userPrompt = prompt,
-                projectName = project?.name ?: session.projectName,
-                projectDescription = project?.description
-            )
-        )?.activeSkills.orEmpty()
+            context = skillCtx,
+            extraSkills = projectSkills
+        )?.activeSkills
+            ?: if (projectSkills.isNotEmpty()) {
+                com.atoncode.app.core.skills.SkillActivationManager()
+                    .selectActiveFromEntities(projectSkills, skillCtx)
+                    .activeSkills
+            } else {
+                emptyList()
+            }
 
         val dynamicTools = buildList<AgentTool> {
             val searchCfg = webSearchRepository?.currentConfig()
@@ -318,6 +282,16 @@ class AgentRunManager(
             }
         }
 
+        val (autoApproveCommands, commandTimeoutSeconds) = runCatching { commandPrefsProvider() }.getOrDefault(false to 60)
+        val termuxAgentEnabled = runCatching { termuxGateway?.currentPrefs()?.second ?: true }.getOrDefault(true)
+        val resolvedModelForMode = session.modelId.ifBlank {
+            store.getProvider(session.providerId)?.let { it.customModelId.ifBlank { it.defaultModelId } }.orEmpty()
+        }
+        val resolvedToolCallingMode = runCatching {
+            toolCallingModeProvider(session.providerId, resolvedModelForMode)
+        }.getOrDefault(ToolCallingMode.AUTO)
+        val resolvedAiResponseLanguage = runCatching { aiResponseLanguageProvider() }.getOrDefault(AiResponseLanguage.AUTO)
+
         val execContext = AgentExecutionContext(
             sessionId = sessionId,
             taskId = taskId,
@@ -328,11 +302,15 @@ class AgentRunManager(
             storage = storage,
             agentMode = mode,
             permissionMode = permissionMode,
-            maxIterations = maxIterations.coerceIn(1, 50),
             autoFallbackEnabled = autoFallbackEnabled,
             maxHistoryMessages = maxHistoryMessages,
             maxOutputTokens = maxOutputTokens,
             temperature = temperature,
+            commandTimeoutSeconds = commandTimeoutSeconds,
+            autoApproveCommands = autoApproveCommands,
+            termuxToolsEnabled = termuxAgentEnabled,
+            toolCallingMode = resolvedToolCallingMode,
+            aiResponseLanguage = resolvedAiResponseLanguage,
             activeSkills = activeSkills,
             resolvedCommand = resolvedCommand,
             dynamicTools = dynamicTools,
@@ -351,7 +329,52 @@ class AgentRunManager(
                     pendingQuestions.remove(questionId)
                     throw ce
                 }
-            }
+            },
+            projectCreator = projectCreator?.let { creator ->
+                { name, template, description -> creator(sessionId, name, template, description) }
+            },
+            projectImporter = projectImporter?.let { importer ->
+                { sourcePath, newName, skipGitObjects -> importer(sessionId, sourcePath, newName, skipGitObjects) }
+            },
+            workspaceRootProvider = workspaceRootProvider,
+            contextRefresher = { prev ->
+                val updatedSession = store.getSession(sessionId)
+                val newProjId = updatedSession?.projectId ?: prev.projectId
+                val newProj = newProjId?.let { store.getProject(it) }
+                val newStorage = newProjId?.let { storageResolver(it) }
+                val newSkillsList = runCatching { projectSkillsProvider(newProj?.id ?: newProjId) }.getOrDefault(emptyList())
+                val newSkillCtx = SkillExecutionContext(
+                    userPrompt = prompt,
+                    projectName = newProj?.name ?: updatedSession?.projectName ?: prev.projectName,
+                    projectDescription = newProj?.description ?: prev.projectDescription
+                )
+                val newActiveSkills = skillRepository?.resolveActiveSkills(
+                    context = newSkillCtx,
+                    extraSkills = newSkillsList
+                )?.activeSkills
+                    ?: if (newSkillsList.isNotEmpty()) {
+                        com.atoncode.app.core.skills.SkillActivationManager()
+                            .selectActiveFromEntities(newSkillsList, newSkillCtx)
+                            .activeSkills
+                    } else {
+                        prev.activeSkills
+                    }
+                val refreshedTermuxEnabled = runCatching { termuxGateway?.currentPrefs()?.second ?: prev.termuxToolsEnabled }.getOrDefault(prev.termuxToolsEnabled)
+                val refreshedAiResponseLanguage = runCatching { aiResponseLanguageProvider() }.getOrDefault(prev.aiResponseLanguage)
+                prev.copy(
+                    projectId = newProj?.id ?: newProjId,
+                    projectName = newProj?.name ?: updatedSession?.projectName ?: prev.projectName,
+                    projectDescription = newProj?.description ?: prev.projectDescription,
+                    projectDisplayPath = newProj?.displayPath ?: prev.projectDisplayPath,
+                    storage = newStorage ?: prev.storage,
+                    termuxToolsEnabled = refreshedTermuxEnabled,
+                    aiResponseLanguage = refreshedAiResponseLanguage,
+                    activeSkills = newActiveSkills,
+                    projectImporter = prev.projectImporter,
+                    workspaceRootProvider = prev.workspaceRootProvider
+                )
+            },
+            onAutoSwitchToolCallingMode = onToolCallingModeAutoSwitched
         )
 
         val (bgWorkEnabled, bgNotifEnabled) = runCatching { backgroundPrefsProvider() }.getOrDefault(true to true)
@@ -361,19 +384,16 @@ class AgentRunManager(
             agentTaskId = taskId,
             title = resolvedCommand?.commandName?.let { "$it · ${project?.name ?: session.title}" }
                 ?: (project?.name ?: session.title),
-            maxIterations = execContext.maxIterations,
+            maxIterations = 0,
             backgroundWorkEnabled = bgWorkEnabled
         )
 
         updateState(sessionId) {
             AgentState(
                 isRunning = true,
-                taskId = taskId,
                 phase = AgentPhase.THINKING,
-                statusText = "Starting ${mode.label} agent…",
-                mode = mode,
-                currentIteration = 0,
-                maxIterations = execContext.maxIterations
+                statusText = "Thinking…",
+                mode = mode
             )
         }
 
@@ -382,7 +402,7 @@ class AgentRunManager(
         var terminalBgError: String? = null
 
         try {
-            val finishedTask = loopController.runTask(
+            val finishedRun = loopController.runTask(
                 context = execContext,
                 userPrompt = prompt,
                 attachments = attachments,
@@ -418,19 +438,19 @@ class AgentRunManager(
                     }
                 }
             )
-            terminalBgStatus = when (finishedTask.status) {
-                AgentTaskStatus.CANCELLED -> BackgroundTaskStatus.CANCELLED
-                AgentTaskStatus.FAILED -> BackgroundTaskStatus.FAILED
+            terminalBgStatus = when (finishedRun.status) {
+                AgentRunStatus.CANCELLED -> BackgroundTaskStatus.CANCELLED
+                AgentRunStatus.FAILED -> BackgroundTaskStatus.FAILED
                 else -> BackgroundTaskStatus.COMPLETED
             }
-            terminalBgSummary = when (finishedTask.status) {
-                AgentTaskStatus.PLAN_READY -> "Plan ready (${finishedTask.toolCallsCount} tool calls)"
-                AgentTaskStatus.COMPLETED -> "Completed (${finishedTask.toolCallsCount} tool calls)"
-                AgentTaskStatus.PARTIAL -> "Partially completed"
-                AgentTaskStatus.CANCELLED -> "Stopped by user"
-                else -> "Failed"
+            terminalBgSummary = when (finishedRun.status) {
+                AgentRunStatus.PLAN_READY -> "Plan ready"
+                AgentRunStatus.COMPLETED -> "Completed"
+                AgentRunStatus.PARTIAL -> "Partially completed"
+                AgentRunStatus.CANCELLED -> "Stopped by user"
+                AgentRunStatus.FAILED -> "Failed"
             }
-            terminalBgError = finishedTask.errorSummary
+            terminalBgError = finishedRun.errorSummary
         } catch (ce: CancellationException) {
             terminalBgStatus = BackgroundTaskStatus.CANCELLED
             terminalBgSummary = "Stopped by user"
@@ -454,6 +474,8 @@ class AgentRunManager(
             }
             activeJobs.remove(sessionId)
             _streamingPreviewBySession.update { it - sessionId }
+            _streamingReasoningBySession.update { it - sessionId }
+            _activeStreamingMessageIdBySession.update { it - sessionId }
             updateState(sessionId) { prev ->
                 prev.copy(isRunning = false, pendingApproval = null, activeToolName = null)
             }
@@ -462,9 +484,9 @@ class AgentRunManager(
 
     private fun handleEvent(sessionId: String, event: AgentEvent) {
         when (event) {
-            is AgentEvent.TaskStarted -> {
+            is AgentEvent.RunStarted -> {
                 updateState(sessionId) {
-                    it.copy(isRunning = true, taskId = event.task.id)
+                    it.copy(isRunning = true)
                 }
             }
             is AgentEvent.StatusUpdated -> {
@@ -472,7 +494,6 @@ class AgentRunManager(
                     it.copy(
                         phase = event.phase,
                         statusText = event.statusText,
-                        currentIteration = event.iteration,
                         activeToolName = event.activeToolName
                     )
                 }
@@ -492,6 +513,9 @@ class AgentRunManager(
                 }
             }
             is AgentEvent.ToolStarted -> {
+                if (event.execution.messageId.isNotBlank()) {
+                    _activeStreamingMessageIdBySession.update { it + (sessionId to event.execution.messageId) }
+                }
                 updateState(sessionId) {
                     it.copy(activeToolName = event.execution.toolName)
                 }
@@ -499,48 +523,67 @@ class AgentRunManager(
             is AgentEvent.ToolFinished -> {
                 updateState(sessionId) { prev ->
                     val target = event.execution.targetPath
-                    val nextInspected = if (event.execution.status == "COMPLETED" && event.fileChange == null && target != null) {
+                    val isOk = event.execution.status == "COMPLETED"
+                    val isMutating = event.execution.toolName in setOf(
+                        "create_file", "create_directory", "write_file",
+                        "replace_text", "insert_text", "delete_file", "rename_file"
+                    )
+                    val nextInspected = if (isOk && !isMutating && target != null) {
                         (prev.inspectedFiles + target).distinct()
                     } else prev.inspectedFiles
-                    val nextModified = if (event.fileChange != null) {
-                        (prev.modifiedFiles + (event.fileChange.newFilePath ?: event.fileChange.filePath)).distinct()
+                    val nextModified = if (isOk && isMutating && target != null) {
+                        (prev.modifiedFiles + target).distinct()
                     } else prev.modifiedFiles
-                    val isOk = event.execution.status == "COMPLETED"
                     prev.copy(
                         activeToolName = null,
                         inspectedFiles = nextInspected,
-                        modifiedFiles = nextModified,
-                        completedOperationsCount = prev.completedOperationsCount + if (isOk) 1 else 0,
-                        failedOperationsCount = prev.failedOperationsCount + if (!isOk) 1 else 0
+                        modifiedFiles = nextModified
                     )
                 }
             }
             is AgentEvent.TextStreaming -> {
+                if (event.assistantMessageId.isNotBlank()) {
+                    _activeStreamingMessageIdBySession.update { it + (sessionId to event.assistantMessageId) }
+                }
                 _streamingPreviewBySession.update { map ->
                     if (event.partialText.isEmpty()) map - sessionId
                     else map + (sessionId to (event.assistantMessageId to event.partialText))
                 }
             }
+            is AgentEvent.ReasoningStreaming -> {
+                if (event.assistantMessageId.isNotBlank()) {
+                    _activeStreamingMessageIdBySession.update { it + (sessionId to event.assistantMessageId) }
+                }
+                _streamingReasoningBySession.update { map ->
+                    map + (sessionId to StreamingReasoningPreview(
+                        assistantMessageId = event.assistantMessageId,
+                        text = event.partialReasoning,
+                        elapsedSeconds = event.elapsedSeconds
+                    ))
+                }
+            }
             is AgentEvent.UsageReported -> {
                 updateState(sessionId) { it.copy(lastUsage = event.usage) }
             }
-            is AgentEvent.TaskFinished -> {
+            is AgentEvent.RunFinished -> {
+                _streamingPreviewBySession.update { it - sessionId }
+                _streamingReasoningBySession.update { it - sessionId }
+                _activeStreamingMessageIdBySession.update { it - sessionId }
                 updateState(sessionId) { prev ->
                     prev.copy(
                         isRunning = false,
-                        phase = when (event.task.status) {
-                            AgentTaskStatus.COMPLETED, AgentTaskStatus.PLAN_READY, AgentTaskStatus.PARTIAL -> AgentPhase.COMPLETED
-                            AgentTaskStatus.CANCELLED -> AgentPhase.CANCELLED
-                            else -> AgentPhase.FAILED
+                        phase = when (event.result.status) {
+                            AgentRunStatus.COMPLETED, AgentRunStatus.PLAN_READY, AgentRunStatus.PARTIAL -> AgentPhase.COMPLETED
+                            AgentRunStatus.CANCELLED -> AgentPhase.CANCELLED
+                            AgentRunStatus.FAILED -> AgentPhase.FAILED
                         },
-                        statusText = when (event.task.status) {
-                            AgentTaskStatus.PLAN_READY -> "Plan ready — review & approve to apply changes"
-                            AgentTaskStatus.COMPLETED -> "Completed (${event.task.toolCallsCount} tool calls)"
-                            AgentTaskStatus.PARTIAL -> "Partially completed (${event.task.errorSummary ?: "review details"})"
-                            AgentTaskStatus.CANCELLED -> "Stopped by user"
-                            else -> event.task.errorSummary ?: "Failed"
+                        statusText = when (event.result.status) {
+                            AgentRunStatus.PLAN_READY -> "Plan ready"
+                            AgentRunStatus.COMPLETED -> "Completed"
+                            AgentRunStatus.PARTIAL -> "Partially completed"
+                            AgentRunStatus.CANCELLED -> "Stopped by user"
+                            AgentRunStatus.FAILED -> event.result.errorSummary ?: "Failed"
                         },
-                        latestPlanTask = if (event.task.status == AgentTaskStatus.PLAN_READY) event.task else prev.latestPlanTask,
                         pendingApproval = null,
                         activeToolName = null
                     )

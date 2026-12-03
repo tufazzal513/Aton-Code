@@ -1,5 +1,6 @@
 package com.atoncode.app.navigation
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -12,6 +13,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -19,15 +22,20 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -58,11 +66,11 @@ import com.atoncode.app.feature.sessions.SessionsScreen
 import com.atoncode.app.feature.sessions.SessionsViewModel
 import com.atoncode.app.feature.settings.SettingsScreen
 import com.atoncode.app.feature.settings.SettingsViewModel
-import com.atoncode.app.feature.terminal.TerminalScreen
-import com.atoncode.app.feature.terminal.TerminalViewModel
 import com.atoncode.app.feature.github.GitHubControlCenterScreen
 import com.atoncode.app.feature.github.GitHubSection
 import com.atoncode.app.feature.github.GitHubViewModel
+import com.atoncode.app.feature.storage.StorageScreen
+import com.atoncode.app.feature.storage.StorageViewModel
 
 private data class TopLevelTab(
     val route: Any,
@@ -78,14 +86,36 @@ private val TopLevelTabs = listOf(
     TopLevelTab(SettingsRoute, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 )
 
+private fun isTabSelected(destination: NavDestination?, route: Any): Boolean {
+    if (destination == null) return route == SessionsRoute
+    return when (route) {
+        SessionsRoute -> destination.hasRoute<SessionsRoute>()
+        ProjectsRoute -> destination.hasRoute<ProjectsRoute>()
+        SettingsRoute -> destination.hasRoute<SettingsRoute>()
+        else -> false
+    }
+}
+
 @Composable
 fun AtonNavHost(
     container: AppContainer,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
+
+    val agentStates by container.repository.agentRunManager.agentStates.collectAsStateWithLifecycle()
+    val activeBackgroundTasks by container.repository.activeBackgroundTasks
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val runningAgentCount = remember(agentStates, activeBackgroundTasks) {
+        val activeSessions = agentStates.filterValues { it.isRunning }.keys +
+            activeBackgroundTasks
+                .filter { it.status == com.atoncode.app.core.database.BackgroundTaskStatus.RUNNING && it.sessionId.isNotBlank() }
+                .map { it.sessionId }
+        activeSessions.size
+    }
 
     val isTopLevel = currentDest == null ||
         currentDest.hasRoute<SessionsRoute>() ||
@@ -102,6 +132,33 @@ fun AtonNavHost(
         }
     }
 
+    fun openInTermux(command: String? = null, workingDirectory: String? = null) {
+        val bridge = container.termuxBridge
+        val cleanDir = workingDirectory?.takeIf { it.isNotBlank() && !it.startsWith("content://") }
+        val result = when {
+            !command.isNullOrBlank() -> bridge.openTermuxWithCommand(command, cleanDir)
+            !cleanDir.isNullOrBlank() && bridge.hasRunCommandPermission() ->
+                bridge.openTermuxWithCommand("exec bash", cleanDir)
+            else -> bridge.openTermux()
+        }
+        result.onFailure { err ->
+            if (command.isNullOrBlank() && bridge.isInstalled()) {
+                bridge.openTermux()
+                Toast.makeText(
+                    context,
+                    "Opened Termux. Connect Termux in Settings or chat to open inside project folder.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    err.message ?: "Termux is not installed. Connect Termux in Settings or chat.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -111,34 +168,37 @@ fun AtonNavHost(
             bottomBar = {
                 if (isTopLevel && !useRail) {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 2.dp
                     ) {
                         TopLevelTabs.forEach { tab ->
-                            val selected = when (tab.route) {
-                                is SessionsRoute -> currentDest?.hasRoute<SessionsRoute>() ?: true
-                                is ProjectsRoute -> currentDest?.hasRoute<ProjectsRoute>() == true
-                                is SettingsRoute -> currentDest?.hasRoute<SettingsRoute>() == true
-                                else -> false
-                            }
+                            val selected = isTabSelected(currentDest, tab.route)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { navigateTopLevel(tab.route) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
+                                    val iconVector = if (selected) tab.selectedIcon else tab.unselectedIcon
+                                    if (tab.route == SessionsRoute && runningAgentCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(modifier = Modifier.testTag("nav_sessions_running_badge")) {
+                                                    Text(runningAgentCount.toString())
+                                                }
+                                            }
+                                        ) {
+                                            Icon(iconVector, contentDescription = tab.label)
+                                        }
+                                    } else {
+                                        Icon(iconVector, contentDescription = tab.label)
+                                    }
                                 },
-                                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.testTag(tab.testTag),
+                                label = { Text(tab.label, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
+                                modifier = Modifier.testTag(tab.testTag)
                             )
                         }
                     }
@@ -152,25 +212,35 @@ fun AtonNavHost(
             ) {
                 if (isTopLevel && useRail) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer
                     ) {
                         TopLevelTabs.forEach { tab ->
-                            val selected = when (tab.route) {
-                                is SessionsRoute -> currentDest?.hasRoute<SessionsRoute>() ?: true
-                                is ProjectsRoute -> currentDest?.hasRoute<ProjectsRoute>() == true
-                                is SettingsRoute -> currentDest?.hasRoute<SettingsRoute>() == true
-                                else -> false
-                            }
+                            val selected = isTabSelected(currentDest, tab.route)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateTopLevel(tab.route) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
+                                    val iconVector = if (selected) tab.selectedIcon else tab.unselectedIcon
+                                    if (tab.route == SessionsRoute && runningAgentCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(modifier = Modifier.testTag("nav_sessions_running_badge")) {
+                                                    Text(runningAgentCount.toString())
+                                                }
+                                            }
+                                        ) {
+                                            Icon(iconVector, contentDescription = tab.label)
+                                        }
+                                    } else {
+                                        Icon(iconVector, contentDescription = tab.label)
+                                    }
                                 },
-                                label = { Text(tab.label) },
+                                label = { Text(tab.label, maxLines = 1) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
                                 modifier = Modifier.testTag(tab.testTag)
                             )
                         }
@@ -222,8 +292,8 @@ fun AtonNavHost(
                             onOpenSession = { sessionId ->
                                 navController.navigate(SessionDetailRoute(sessionId))
                             },
-                            onOpenTerminal = { projectId ->
-                                navController.navigate(TerminalRoute(projectId = projectId))
+                            onOpenInTermux = { workDir ->
+                                openInTermux(command = null, workingDirectory = workDir)
                             },
                             onOpenGitHub = {
                                 navController.navigate(GitHubRoute())
@@ -263,8 +333,8 @@ fun AtonNavHost(
                             onStartSession = { sessionId ->
                                 navController.navigate(SessionDetailRoute(sessionId))
                             },
-                            onOpenTerminal = { projectId ->
-                                navController.navigate(TerminalRoute(projectId = projectId))
+                            onOpenInTermux = { workDir ->
+                                openInTermux(command = null, workingDirectory = workDir)
                             }
                         )
                     }
@@ -285,16 +355,33 @@ fun AtonNavHost(
                             onOpenModels = { providerId ->
                                 navController.navigate(ModelsRoute(providerId))
                             },
-                            onOpenTerminal = {
-                                navController.navigate(TerminalRoute())
-                            },
                             onOpenGitHub = {
                                 navController.navigate(GitHubRoute())
+                            },
+                            onOpenStorage = {
+                                navController.navigate(StorageRoute)
                             },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navigateTopLevel(SessionsRoute)
                                 }
+                            }
+                        )
+                    }
+
+                    composable<StorageRoute> {
+                        val vm: StorageViewModel = viewModel(
+                            factory = StorageViewModel.Factory(
+                                container.repository,
+                                container.preferencesRepository,
+                                container.projectFileManager
+                            )
+                        )
+                        StorageScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenProject = { projectId ->
+                                navController.navigate(ProjectBrowserRoute(projectId))
                             }
                         )
                     }
@@ -311,10 +398,19 @@ fun AtonNavHost(
                         SessionDetailScreen(
                             viewModel = vm,
                             onBack = { navController.popBackStack() },
-                            onOpenProviders = { navController.navigate(ProvidersRoute) },
+                            onOpenSession = { newSessionId ->
+                                navController.navigate(SessionDetailRoute(newSessionId)) {
+                                    popUpTo(SessionDetailRoute(route.sessionId)) { inclusive = true }
+                                }
+                            },
+                            onOpenProviders = { navigateTopLevel(SettingsRoute) },
                             onOpenModels = { providerId -> navController.navigate(ModelsRoute(providerId)) },
-                            onOpenTerminal = { projectId ->
-                                navController.navigate(TerminalRoute(projectId = projectId))
+                            onOpenSettings = { navigateTopLevel(SettingsRoute) },
+                            onOpenProjectFiles = { projectId ->
+                                navController.navigate(ProjectBrowserRoute(projectId))
+                            },
+                            onOpenInTermux = { cmd, cwd ->
+                                openInTermux(command = cmd, workingDirectory = cwd)
                             }
                         )
                     }
@@ -325,7 +421,8 @@ fun AtonNavHost(
                             factory = ProjectBrowserViewModel.Factory(
                                 route.projectId,
                                 container.repository,
-                                container.projectFileManager
+                                container.projectFileManager,
+                                container.preferencesRepository
                             )
                         )
                         ProjectBrowserScreen(
@@ -334,26 +431,12 @@ fun AtonNavHost(
                             onOpenProjectInfo = { projectId ->
                                 navController.navigate(ProjectInfoRoute(projectId))
                             },
-                            onOpenTerminal = { projectId ->
-                                navController.navigate(TerminalRoute(projectId = projectId))
+                            onOpenSession = { sessionId ->
+                                navController.navigate(SessionDetailRoute(sessionId))
+                            },
+                            onOpenInTermux = { workDir ->
+                                openInTermux(command = null, workingDirectory = workDir)
                             }
-                        )
-                    }
-
-                    composable<TerminalRoute> { entry ->
-                        val route = entry.toRoute<TerminalRoute>()
-                        val vm: TerminalViewModel = viewModel(
-                            factory = TerminalViewModel.Factory(
-                                initialProjectId = route.projectId,
-                                initialSessionId = route.sessionId,
-                                initialWorkingDirectory = route.workingDirectory,
-                                repository = container.repository,
-                                preferencesRepository = container.preferencesRepository
-                            )
-                        )
-                        TerminalScreen(
-                            viewModel = vm,
-                            onBack = { navController.popBackStack() }
                         )
                     }
 

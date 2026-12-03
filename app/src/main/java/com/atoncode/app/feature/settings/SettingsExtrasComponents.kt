@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,27 +28,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,12 +69,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,31 +84,57 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.atoncode.app.core.database.BackgroundTaskStatus
 import com.atoncode.app.core.database.CustomCommandEntity
+import com.atoncode.app.core.database.GitHubAccountEntity
 import com.atoncode.app.core.database.McpServerEntity
 import com.atoncode.app.core.database.PermissionRuleEntity
 import com.atoncode.app.core.database.SkillEntity
+import com.atoncode.app.core.files.ProjectConfigLoader
+import com.atoncode.app.core.github.GitHubDeviceCodeResponse
 import com.atoncode.app.core.mcp.McpConnectionState
 import com.atoncode.app.core.mcp.McpRuntimeSnapshot
-import com.atoncode.app.core.ui.components.SettingsCard
+import com.atoncode.app.core.termux.TermuxAccessLevel
+import com.atoncode.app.core.termux.TermuxBridge
+import com.atoncode.app.core.termux.TermuxCommandSpec
+import com.atoncode.app.core.termux.TermuxDiagnostics
+import com.atoncode.app.core.termux.TermuxEnvironmentStatus
+import com.atoncode.app.core.termux.TermuxLastSendDebug
+import com.atoncode.app.core.termux.TermuxOutputProcessor
+import com.atoncode.app.core.termux.TermuxReleaseCheckResult
+import com.atoncode.app.core.termux.TermuxStatus
+import com.atoncode.app.core.termux.TermuxStrings
+import com.atoncode.app.core.ui.components.TermuxAccessLevelSelector
+import com.atoncode.app.core.ui.components.TermuxUpdateCard
 import com.atoncode.app.core.ui.components.SettingsItemRow
 import com.atoncode.app.core.ui.theme.LocalAtonColors
+import com.atoncode.app.data.preferences.AiResponseLanguage
 import com.atoncode.app.data.preferences.UserPreferences
+import com.atoncode.app.domain.model.ContextStrategy
 import com.atoncode.app.domain.model.PermissionDecision
 import com.atoncode.app.domain.model.PermissionMode
 import com.atoncode.app.domain.model.ReasoningEffort
 import com.atoncode.app.domain.model.ThemeMode
 import com.atoncode.app.feature.sessions.readBackgroundPermissionStatus
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun SectionHeadingText(
@@ -130,31 +172,31 @@ fun <T> SegmentedPillSelector(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .background(
                         if (selected) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surface
                     )
                     .clickable { onSelect(option) }
                     .testTag("${testTagPrefix}_${labelFor(option).lowercase()}")
-                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     if (selected) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                     Text(
                         text = labelFor(option),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (selected) {
                             MaterialTheme.colorScheme.onPrimaryContainer
@@ -162,6 +204,7 @@ fun <T> SegmentedPillSelector(
                             MaterialTheme.colorScheme.onSurface
                         },
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -170,7 +213,7 @@ fun <T> SegmentedPillSelector(
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(44.dp)
+                        .height(48.dp)
                         .background(atonColors.subtleBorder)
                 )
             }
@@ -291,17 +334,6 @@ fun BackgroundWorkAndVoiceCard(
         launchWithFallback(primary, fallback)
     }
 
-    fun requestAllFilesAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val primary = Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:${context.packageName}")
-            )
-            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-            launchWithFallback(primary, fallback)
-        }
-    }
-
     fun openAppSettings() {
         launchWithFallback(
             Intent(
@@ -345,15 +377,6 @@ fun BackgroundWorkAndVoiceCard(
                     buttonLabel = "Allow",
                     testTag = "settings_perm_battery",
                     onAction = ::requestBatteryOptimization
-                )
-
-                SettingsPermissionRow(
-                    title = "All files access",
-                    description = "Lets the agent read and write your project folders on internal storage or the SD card.",
-                    granted = status.allFilesAccessGranted,
-                    buttonLabel = "Allow",
-                    testTag = "settings_perm_all_files",
-                    onAction = ::requestAllFilesAccess
                 )
 
                 SettingsPermissionRow(
@@ -486,7 +509,17 @@ private fun SettingsPermissionRow(
 @Composable
 fun ReasoningEffortCard(
     currentEffort: ReasoningEffort,
-    onSelectEffort: (ReasoningEffort) -> Unit
+    onSelectEffort: (ReasoningEffort) -> Unit,
+    maxOutputTokens: Int = 1024,
+    onMaxOutputTokensChange: (Int) -> Unit = {},
+    temperature: Float = 0.2f,
+    onTemperatureChange: (Float) -> Unit = {},
+    contextLimit: Int = 12,
+    onContextLimitChange: (Int) -> Unit = {},
+    contextStrategy: ContextStrategy = ContextStrategy.SLIDING_WINDOW,
+    onContextStrategyChange: (ContextStrategy) -> Unit = {},
+    aiResponseLanguage: AiResponseLanguage = AiResponseLanguage.AUTO,
+    onAiResponseLanguageChange: (AiResponseLanguage) -> Unit = {}
 ) {
     val atonColors = LocalAtonColors.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -515,6 +548,131 @@ fun ReasoningEffortCard(
                 )
                 Text(
                     text = "Applies to reasoning models only (GPT-5/o-series, Gemini, Claude extended thinking). Use /effort low|medium|high in chat to change it for that session only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.7f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Max output tokens",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (maxOutputTokens <= 0) "Auto" else "$maxOutputTokens",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(512, 1024, 2048, 4096, 8192).forEach { preset ->
+                        FilterChip(
+                            selected = maxOutputTokens == preset,
+                            onClick = { onMaxOutputTokensChange(preset) },
+                            label = { Text("$preset") },
+                            modifier = Modifier.testTag("settings_max_tokens_$preset")
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Temperature",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1f", temperature),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = temperature.coerceIn(0f, 1.5f),
+                    onValueChange = { raw ->
+                        val snapped = (raw * 10f).roundToInt() / 10f
+                        onTemperatureChange(snapped)
+                    },
+                    valueRange = 0f..1.5f,
+                    steps = 14,
+                    modifier = Modifier.testTag("settings_temperature_slider")
+                )
+
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.7f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Conversation context",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$contextLimit msgs",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(6, 12, 24, 40, 60).forEach { limit ->
+                        FilterChip(
+                            selected = contextLimit == limit,
+                            onClick = { onContextLimitChange(limit) },
+                            label = { Text("$limit msgs") },
+                            modifier = Modifier.testTag("settings_context_limit_$limit")
+                        )
+                    }
+                }
+                SegmentedPillSelector(
+                    options = ContextStrategy.entries,
+                    selectedOption = contextStrategy,
+                    labelFor = { if (it == ContextStrategy.SLIDING_WINDOW) "Sliding" else "Token budget" },
+                    onSelect = onContextStrategyChange,
+                    testTagPrefix = "context_strategy"
+                )
+
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.7f))
+
+                Text(
+                    text = "AI response language",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                SegmentedPillSelector(
+                    options = AiResponseLanguage.entries,
+                    selectedOption = aiResponseLanguage,
+                    labelFor = { it.label },
+                    onSelect = onAiResponseLanguageChange,
+                    testTagPrefix = "ai_response_language"
+                )
+                Text(
+                    text = "Applies only to AI replies, questions, and summaries; app UI stays unchanged.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -607,7 +765,7 @@ fun McpServersSectionCard(
                                         }
                                         connState == McpConnectionState.CONNECTED -> {
                                             Text(
-                                                text = "✓ $toolsCount tools",
+                                                text = "OK $toolsCount tools",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
@@ -768,6 +926,7 @@ fun PermissionRulesSectionCard(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         customRules.forEach { rule ->
+                            val isProject = ProjectConfigLoader.isProjectRule(rule)
                             val (toolLabel, patternLabel) = if (':' in rule.scope) {
                                 rule.scope.substringBefore(':') to rule.scope.substringAfter(':')
                             } else {
@@ -805,6 +964,9 @@ fun PermissionRulesSectionCard(
                                             fontWeight = FontWeight.SemiBold,
                                             color = decisionColor
                                         )
+                                        if (isProject) {
+                                            ProjectSourceBadge(testTag = "perm_rule_project_badge_${rule.id}")
+                                        }
                                     }
                                     Text(
                                         text = patternLabel,
@@ -814,18 +976,20 @@ fun PermissionRulesSectionCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onDeleteRule(rule.id) },
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .testTag("perm_rule_delete_${rule.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Delete permission rule",
-                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.88f),
-                                        modifier = Modifier.size(19.dp)
-                                    )
+                                if (!isProject) {
+                                    IconButton(
+                                        onClick = { onDeleteRule(rule.id) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("perm_rule_delete_${rule.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete permission rule",
+                                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.88f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -877,7 +1041,7 @@ fun AddPermissionRuleDialog(
 ) {
     var selectedTool by remember { mutableStateOf("shell") }
     var pattern by remember { mutableStateOf("") }
-    var selectedDecision by remember { mutableStateOf(RuleDecisionChoice.ALLOW) }
+    var selectedDecision by remember { mutableStateOf(RuleDecisionChoice.DENY) }
 
     val patternPlaceholder = when (selectedTool) {
         "shell" -> "rm * or git push*"
@@ -980,19 +1144,28 @@ fun CustomCommandsSectionCard(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         commands.forEach { cmd ->
+                            val isProject = ProjectConfigLoader.isProjectCommand(cmd)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onEditCommandClick(cmd) }
+                                    .then(if (!isProject) Modifier.clickable { onEditCommandClick(cmd) } else Modifier)
                                     .testTag("custom_cmd_row_${cmd.id}"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (cmd.name.startsWith("/")) cmd.name else "/${cmd.name}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (cmd.name.startsWith("/")) cmd.name else "/${cmd.name}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (isProject) {
+                                            ProjectSourceBadge(testTag = "custom_cmd_project_badge_${cmd.id}")
+                                        }
+                                    }
                                     val subtitle = cmd.description.ifBlank { cmd.promptInstructions }
                                     if (subtitle.isNotBlank()) {
                                         Text(
@@ -1004,18 +1177,20 @@ fun CustomCommandsSectionCard(
                                         )
                                     }
                                 }
-                                IconButton(
-                                    onClick = { onDeleteCommand(cmd.id) },
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .testTag("custom_cmd_delete_${cmd.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Delete custom command",
-                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.88f),
-                                        modifier = Modifier.size(19.dp)
-                                    )
+                                if (!isProject) {
+                                    IconButton(
+                                        onClick = { onDeleteCommand(cmd.id) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("custom_cmd_delete_${cmd.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete custom command",
+                                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.88f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1157,19 +1332,28 @@ fun SkillsSectionCard(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         skills.forEach { skill ->
+                            val isProject = ProjectConfigLoader.isProjectSkill(skill)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onEditSkillClick(skill) }
+                                    .then(if (!isProject) Modifier.clickable { onEditSkillClick(skill) } else Modifier)
                                     .testTag("skill_row_${skill.id}"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = skill.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = skill.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (isProject) {
+                                            ProjectSourceBadge(testTag = "skill_project_badge_${skill.id}")
+                                        }
+                                    }
                                     val sub = skill.description.ifBlank { skill.instructions }
                                     if (sub.isNotBlank()) {
                                         Text(
@@ -1181,18 +1365,20 @@ fun SkillsSectionCard(
                                         )
                                     }
                                 }
-                                IconButton(
-                                    onClick = { onDeleteSkill(skill.id) },
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .testTag("skill_delete_${skill.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Delete skill",
-                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.88f),
-                                        modifier = Modifier.size(19.dp)
-                                    )
+                                if (!isProject) {
+                                    IconButton(
+                                        onClick = { onDeleteSkill(skill.id) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("skill_delete_${skill.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete skill",
+                                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.88f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1295,9 +1481,12 @@ fun SkillSimpleDialog(
 @Composable
 fun AppearanceSectionCard(
     currentTheme: ThemeMode,
-    onSelectTheme: (ThemeMode) -> Unit
+    currentLanguage: String = "system",
+    onSelectTheme: (ThemeMode) -> Unit,
+    onSelectLanguage: (String) -> Unit = {}
 ) {
     val atonColors = LocalAtonColors.current
+    val languageOptions = remember { listOf("system" to "System", "en" to "English", "bn" to "বাংলা") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionHeadingText("Appearance")
         Surface(
@@ -1322,6 +1511,19 @@ fun AppearanceSectionCard(
                     onSelect = onSelectTheme,
                     testTagPrefix = "theme_segment"
                 )
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.6f))
+                Text(
+                    text = "Language",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                SegmentedPillSelector(
+                    options = languageOptions.map { it.first },
+                    selectedOption = currentLanguage.takeIf { code -> languageOptions.any { it.first == code } } ?: "system",
+                    labelFor = { code -> languageOptions.firstOrNull { it.first == code }?.second ?: "System" },
+                    onSelect = onSelectLanguage,
+                    testTagPrefix = "language_segment"
+                )
             }
         }
     }
@@ -1332,44 +1534,7 @@ fun ConnectionSectionCard(
     projectFolderPath: String,
     onDisconnect: () -> Unit
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val atonColors = LocalAtonColors.current
-    var status by remember { mutableStateOf(readBackgroundPermissionStatus(context)) }
-
-    val settingsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) {
-        status = readBackgroundPermissionStatus(context)
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                status = readBackgroundPermissionStatus(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    fun requestStorageAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                settingsLauncher.launch(
-                    Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:${context.packageName}")
-                    )
-                )
-            }.onFailure {
-                runCatching {
-                    settingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                }
-            }
-        }
-    }
-
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionHeadingText("Connection")
         Surface(
@@ -1410,46 +1575,6 @@ fun ConnectionSectionCard(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Storage access",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (status.allFilesAccessGranted) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.testTag("connection_storage_status")
-                        ) {
-                            Text(
-                                text = "ON ✓",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    } else {
-                        Button(
-                            onClick = ::requestStorageAccess,
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            modifier = Modifier.testTag("connection_storage_allow_btn")
-                        ) {
-                            Text("Allow", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-
                 OutlinedButton(
                     onClick = onDisconnect,
                     shape = RoundedCornerShape(50),
@@ -1466,6 +1591,760 @@ fun ConnectionSectionCard(
                     Text(
                         text = "Disconnect",
                         color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TermuxSectionCard(
+    termuxLastCheckedAt: Long = 0L,
+    termuxLastError: String = "",
+    termuxStatus: TermuxEnvironmentStatus? = null,
+    termuxRelease: TermuxReleaseCheckResult? = null,
+    termuxAccessLevel: TermuxAccessLevel = TermuxAccessLevel.READ_WRITE,
+    termuxAgentEnabled: Boolean = true,
+    appLanguage: String = "system",
+    isCheckingTermux: Boolean = false,
+    termuxBridge: TermuxBridge? = null,
+    onTestConnection: () -> Unit = {},
+    onOpenTermuxApp: () -> Unit = {},
+    onDisconnectTermux: () -> Unit = {},
+    onCheckTermuxUpdate: () -> Unit = {},
+    onDismissTermuxRelease: () -> Unit = {},
+    onSelectTermuxAccessLevel: (TermuxAccessLevel) -> Unit = {},
+    onToggleTermuxAgentEnabled: (Boolean) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val atonColors = LocalAtonColors.current
+    val copy = remember(appLanguage) { TermuxStrings.copyFor(appLanguage) }
+    var copiedSetupCmd by remember { mutableStateOf(false) }
+    var copiedFullLog by remember { mutableStateOf(false) }
+    var showLastDetails by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var expandedHistoryIdx by remember { mutableStateOf<Int?>(null) }
+
+    val liveSendDebug by (termuxBridge?.lastSendDebug?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(TermuxLastSendDebug()) })
+    val liveLastDiag by (termuxBridge?.lastDiagnostics?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<TermuxDiagnostics?>(null) })
+    val liveDiagHistory by (termuxBridge?.diagnosticsHistory?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<List<TermuxDiagnostics>>(emptyList()) })
+
+    val effectiveSendDebug = if (liveSendDebug.timestampMs > 0L) {
+        liveSendDebug
+    } else {
+        termuxStatus?.lastSendDebug ?: liveSendDebug
+    }
+    val effectiveDiagnostics = liveLastDiag ?: termuxStatus?.lastDiagnostics
+    val effectiveHistory = if (liveDiagHistory.isNotEmpty()) {
+        liveDiagHistory
+    } else {
+        termuxStatus?.diagnosticsHistory.orEmpty()
+    }
+
+    LaunchedEffect(copiedFullLog) {
+        if (copiedFullLog) {
+            kotlinx.coroutines.delay(1800L)
+            copiedFullLog = false
+        }
+    }
+
+    fun buildExportableDiagnosticsLog(): String {
+        val raw = buildString {
+            if (effectiveDiagnostics != null) {
+                append(effectiveDiagnostics.formatPlainTextLog())
+            } else {
+                appendLine("=== ATON Termux Diagnostics ===")
+                appendLine("Status: ${termuxStatus?.status?.name ?: "UNKNOWN"}")
+                appendLine("Detail: ${termuxStatus?.detailMessage?.takeIf { it.isNotBlank() } ?: "No command executed yet"}")
+                appendLine(effectiveSendDebug.formatSummary())
+            }
+            if (effectiveHistory.size > 1) {
+                appendLine()
+                appendLine("=== Recent History (${effectiveHistory.size}) ===")
+                effectiveHistory.forEachIndexed { idx, entry ->
+                    appendLine("${idx + 1}. ${entry.formatSummaryLine()}")
+                    appendLine("   Command: ${entry.command}")
+                    appendLine("   Meaning: ${entry.whatThisMeans}")
+                    appendLine("   Fix: ${entry.suggestedFix}")
+                }
+            }
+        }.trim()
+        return TermuxOutputProcessor.redactSecrets(raw)
+    }
+
+    fun openAtonAppPermissions() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    val runCommandPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onTestConnection()
+        } else {
+            openAtonAppPermissions()
+        }
+    }
+
+    fun openTermuxAppInfo() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${TermuxCommandSpec.TERMUX_PACKAGE_NAME}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openTermuxOverlaySettings() {
+        val primary = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${TermuxCommandSpec.TERMUX_PACKAGE_NAME}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val fallback = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(primary) }
+            .onFailure { runCatching { context.startActivity(fallback) } }
+    }
+
+    val currentStatus = termuxStatus?.status
+    val isConnected = currentStatus == TermuxStatus.READY
+    val chipLabel = when (currentStatus) {
+        TermuxStatus.READY -> "Connected"
+        TermuxStatus.NOT_INSTALLED -> "Not installed"
+        TermuxStatus.INSTALLED_NO_PERMISSION -> "Permission missing"
+        TermuxStatus.INSTALLED_NOT_ALLOWED -> when {
+            termuxStatus.isExternalAppsDisabled -> "External apps disabled"
+            effectiveDiagnostics != null && effectiveDiagnostics.sent && !effectiveDiagnostics.callbackReceived ->
+                "Not responding"
+            effectiveDiagnostics != null && effectiveDiagnostics.callbackReceived &&
+                effectiveDiagnostics.exitCode != null && effectiveDiagnostics.exitCode != 0 ->
+                "Probe failed"
+            else -> "Not connected"
+        }
+        null -> if (isCheckingTermux) "Checking…" else "Not connected"
+    }
+    val chipBgColor = when (currentStatus) {
+        TermuxStatus.READY -> atonColors.successContainer
+        TermuxStatus.NOT_INSTALLED -> MaterialTheme.colorScheme.errorContainer
+        TermuxStatus.INSTALLED_NO_PERMISSION, TermuxStatus.INSTALLED_NOT_ALLOWED, null -> atonColors.warningContainer
+    }
+    val chipTextColor = when (currentStatus) {
+        TermuxStatus.READY -> atonColors.success
+        TermuxStatus.NOT_INSTALLED -> MaterialTheme.colorScheme.onErrorContainer
+        TermuxStatus.INSTALLED_NO_PERMISSION, TermuxStatus.INSTALLED_NOT_ALLOWED, null -> atonColors.warning
+    }
+    val dotColor = when (currentStatus) {
+        TermuxStatus.READY -> atonColors.success
+        TermuxStatus.NOT_INSTALLED -> MaterialTheme.colorScheme.error
+        TermuxStatus.INSTALLED_NO_PERMISSION, TermuxStatus.INSTALLED_NOT_ALLOWED, null -> atonColors.warning
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeadingText("Termux")
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_termux_card"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, atonColors.subtleBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = "Termux",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Termux",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val meta = buildString {
+                            if (termuxStatus?.versionName != null) {
+                                append("${termuxStatus.versionName} • ${termuxStatus.installSource.label}")
+                            } else {
+                                append("External shell runner (Python, Git, Node, pkg)")
+                            }
+                        }
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = chipBgColor,
+                        modifier = Modifier.testTag("settings_termux_status_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Text(
+                                text = chipLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = chipTextColor
+                            )
+                        }
+                    }
+                }
+
+                // Expandable "Last result details" + plain-language diagnosis + Copy/Share/History
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, atonColors.subtleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_termux_last_details_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { showLastDetails = !showLastDetails }
+                                .testTag("settings_termux_last_details_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Last result details",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = effectiveDiagnostics?.formatSummaryLine()
+                                        ?: effectiveSendDebug.formatSummary(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("settings_termux_debug_line")
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = if (showLastDetails) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (showLastDetails) "Hide last result details" else "Show last result details",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (effectiveDiagnostics != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (effectiveDiagnostics.succeeded) {
+                                    atonColors.successContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "What this means: ${effectiveDiagnostics.whatThisMeans}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.testTag("settings_termux_what_this_means")
+                                    )
+                                    Text(
+                                        text = "Suggested fix: ${effectiveDiagnostics.suggestedFix}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("settings_termux_suggested_fix")
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(buildExportableDiagnosticsLog()))
+                                    copiedFullLog = true
+                                },
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, atonColors.subtleBorder),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_termux_copy_log_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedFullLog) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (copiedFullLog) "Copied" else "Copy full log")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, "ATON CODE Termux Diagnostics")
+                                            putExtra(Intent.EXTRA_TEXT, buildExportableDiagnosticsLog())
+                                        }
+                                        val chooser = Intent.createChooser(shareIntent, "Share Termux log")
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        context.startActivity(chooser)
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, atonColors.subtleBorder),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_termux_share_log_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Share log")
+                            }
+                            OutlinedButton(
+                                onClick = { showHistory = !showHistory },
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, atonColors.subtleBorder),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_termux_history_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    if (showHistory) "Hide history (${effectiveHistory.size})"
+                                    else "Show history (${effectiveHistory.size})"
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showLastDetails) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = atonColors.codeSurface,
+                                border = BorderStroke(1.dp, atonColors.subtleBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_termux_last_details_body")
+                            ) {
+                                Text(
+                                    text = effectiveDiagnostics?.formatPlainTextLog()
+                                        ?: "No Termux command has been executed in this session yet. Tap Test connection to record diagnostics.",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 300.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showHistory) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_termux_history_list")
+                            ) {
+                                if (effectiveHistory.isEmpty()) {
+                                    Text(
+                                        text = "No Termux command history yet (last 20 runs are stored here).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    effectiveHistory.forEachIndexed { idx, entry ->
+                                        val isItemExpanded = expandedHistoryIdx == idx
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, atonColors.subtleBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    expandedHistoryIdx = if (isItemExpanded) null else idx
+                                                }
+                                                .testTag("settings_termux_history_item_$idx")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 36.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (entry.succeeded) atonColors.success
+                                                                else MaterialTheme.colorScheme.error
+                                                            )
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = entry.command.ifBlank { "(empty)" },
+                                                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = entry.formatSummaryLine(),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = if (isItemExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                                        contentDescription = if (isItemExpanded) "Collapse" else "Expand",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                if (isItemExpanded) {
+                                                    Text(
+                                                        text = entry.formatPlainTextLog(),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(max = 240.dp)
+                                                            .verticalScroll(rememberScrollState())
+                                                            .horizontalScroll(rememberScrollState())
+                                                            .background(atonColors.codeSurface, RoundedCornerShape(6.dp))
+                                                            .padding(8.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Enable Termux",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "When off, Termux tools are hidden from the agent. Turning on tests the connection right away.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = termuxAgentEnabled,
+                        onCheckedChange = onToggleTermuxAgentEnabled,
+                        modifier = Modifier.testTag("settings_termux_agent_switch")
+                    )
+                }
+
+                val statusDetailText = termuxStatus?.detailMessage
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?: termuxLastError.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                if (statusDetailText != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isConnected) atonColors.successContainer.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.testTag("settings_termux_detail_box")
+                    ) {
+                        Text(
+                            text = statusDetailText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (termuxStatus?.playStoreWarning == true) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = copy.playStoreWarning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (currentStatus == TermuxStatus.INSTALLED_NO_PERMISSION) {
+                    Button(
+                        onClick = {
+                            runCommandPermissionLauncher.launch(TermuxCommandSpec.PERMISSION_RUN_COMMAND)
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_termux_grant_permission_btn")
+                    ) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Grant permission")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onTestConnection,
+                        enabled = !isCheckingTermux,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_termux_connect_btn")
+                    ) {
+                        if (isCheckingTermux) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Testing…")
+                        } else {
+                            Text("Test connection")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenTermuxApp,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, atonColors.subtleBorder),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_termux_open_btn")
+                    ) {
+                        Text("Open Termux")
+                    }
+                    OutlinedButton(
+                        onClick = onCheckTermuxUpdate,
+                        enabled = !isCheckingTermux,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, atonColors.subtleBorder),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_termux_update_btn")
+                    ) {
+                        Text("Check for update")
+                    }
+                    if (isConnected || termuxLastCheckedAt > 0L) {
+                        OutlinedButton(
+                            onClick = onDisconnectTermux,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, atonColors.subtleBorder),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_termux_disconnect_btn")
+                        ) {
+                            Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                if (!isConnected) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, atonColors.subtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_termux_setup_steps")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Setup steps",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "1. Open Termux and run:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = atonColors.codeSurface,
+                                border = BorderStroke(1.dp, atonColors.subtleBorder)
+                            ) {
+                                Text(
+                                    text = TermuxCommandSpec.EXTERNAL_APPS_ENABLE_CMD,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(TermuxCommandSpec.EXTERNAL_APPS_ENABLE_CMD))
+                                        copiedSetupCmd = true
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_termux_copy_cmd_btn")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (copiedSetupCmd) "Copied" else "Copy command")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenTermuxApp,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Open Termux")
+                                }
+                            }
+                            Text(
+                                text = "2. Fully close Termux (swipe away) and reopen it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "3. Come back and tap Test connection.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                if (termuxRelease != null) {
+                    TermuxUpdateCard(
+                        release = termuxRelease,
+                        termuxBridge = termuxBridge,
+                        onDismiss = onDismissTermuxRelease
+                    )
+                }
+
+                Text(
+                    text = "Termux access level",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                TermuxAccessLevelSelector(
+                    selected = termuxAccessLevel,
+                    note = copy.accessEnforcementNote,
+                    onSelect = onSelectTermuxAccessLevel
+                )
+
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.6f))
+                Text(
+                    text = "Termux background reliability checklist",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SettingsItemRow(
+                        title = "Termux Battery: Unrestricted",
+                        subtitle = "App Info → Battery → Unrestricted (prevents Android killing long builds)",
+                        onClick = ::openTermuxAppInfo,
+                        testTag = "settings_termux_checklist_battery"
+                    )
+                    SettingsItemRow(
+                        title = "Termux Autostart",
+                        subtitle = "Enable Autostart in Termux App Info on Xiaomi/Oppo/Vivo/Samsung",
+                        onClick = ::openTermuxAppInfo,
+                        testTag = "settings_termux_checklist_autostart"
+                    )
+                    SettingsItemRow(
+                        title = "Termux Display over other apps",
+                        subtitle = "Required on Android 10+ so Termux sessions can launch reliably in background",
+                        showDivider = false,
+                        onClick = ::openTermuxOverlaySettings,
+                        testTag = "settings_termux_checklist_overlay"
                     )
                 }
             }
@@ -1510,105 +2389,581 @@ fun AboutSectionCard() {
 }
 
 @Composable
+private fun ProjectSourceBadge(testTag: String) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Text(
+            text = "project",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Suppress("UNUSED_PARAMETER")
+@Composable
 fun AdvancedToolsSectionCard(
     prefs: UserPreferences,
     activeBgTasksCount: Int,
     totalBgTasksCount: Int,
     onOpenAgentSettings: () -> Unit,
     onOpenPermissionsManager: () -> Unit,
-    onOpenWebSearch: () -> Unit,
-    onOpenGitHub: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onOpenTerminalSettings: () -> Unit,
+    onOpenWebSearch: () -> Unit = {},
+    onOpenGitHub: () -> Unit = {},
+    onOpenTerminal: () -> Unit = {},
+    onOpenTerminalSettings: () -> Unit = {},
     onOpenBackgroundTasks: () -> Unit,
     onExportWorkspace: () -> Unit,
     onClearHistory: () -> Unit,
-    onOpenPrivacy: () -> Unit,
-    onOpenLicenses: () -> Unit
+    onOpenPrivacy: () -> Unit = {},
+    onOpenLicenses: () -> Unit,
+    defaultModelSubtitle: String = "",
+    onOpenDefaultModel: (() -> Unit)? = null
 ) {
-    SettingsCard(title = "More Tools & Data") {
-        SettingsItemRow(
-            title = "Agent Limits & Context",
-            subtitle = "${prefs.defaultAgentMode.label} · Max ${prefs.maxAgentIterations} iterations · ${prefs.contextCompactionLimit} msgs",
-            icon = Icons.Rounded.Psychology,
-            onClick = onOpenAgentSettings,
-            testTag = "settings_agent_limits_row"
-        )
-        SettingsItemRow(
-            title = "Category Permission Defaults",
-            subtitle = prefs.permissionMode.label,
-            icon = Icons.Rounded.Security,
-            onClick = onOpenPermissionsManager,
-            testTag = "settings_perm_defaults_row"
-        )
-        SettingsItemRow(
-            title = "Web Search",
-            subtitle = if (prefs.webSearchEnabled) "${prefs.webSearchProvider} · Enabled" else "Disabled",
-            icon = Icons.Rounded.Language,
-            onClick = onOpenWebSearch,
-            testTag = "settings_web_search_row"
-        )
-        SettingsItemRow(
-            title = "GitHub Control Center",
-            subtitle = if (prefs.githubSelectedOwner.isNotBlank() && prefs.githubSelectedRepo.isNotBlank()) {
-                "Active: ${prefs.githubSelectedOwner}/${prefs.githubSelectedRepo}"
-            } else {
-                "Repositories, branches, PRs & issues"
-            },
-            icon = Icons.Rounded.Code,
-            onClick = onOpenGitHub,
-            testTag = "settings_github_row"
-        )
-        SettingsItemRow(
-            title = "Open Native Terminal",
-            subtitle = "Interactive Android POSIX shell workspace",
-            icon = Icons.Rounded.Terminal,
-            onClick = onOpenTerminal,
-            testTag = "settings_open_terminal_row"
-        )
-        SettingsItemRow(
-            title = "Terminal Configuration",
-            subtitle = "${prefs.terminalApprovalMode.label} · ${prefs.terminalTimeoutSeconds}s timeout",
-            icon = Icons.Rounded.Tune,
-            onClick = onOpenTerminalSettings,
-            testTag = "settings_terminal_config_row"
-        )
-        SettingsItemRow(
-            title = "Background Tasks",
-            subtitle = if (activeBgTasksCount > 0) "$activeBgTasksCount active · $totalBgTasksCount total" else "$totalBgTasksCount recorded",
-            icon = Icons.Rounded.Speed,
-            onClick = onOpenBackgroundTasks,
-            testTag = "settings_background_tasks_row"
-        )
-        SettingsItemRow(
-            title = "Export Workspace Summary",
-            subtitle = "Save configuration snapshot as JSON",
-            icon = Icons.Rounded.Download,
-            onClick = onExportWorkspace,
-            testTag = "settings_export_workspace_row"
-        )
-        SettingsItemRow(
-            title = "Clear Session History",
-            subtitle = "Delete all chat sessions & messages",
-            icon = Icons.Rounded.DeleteForever,
-            iconTint = MaterialTheme.colorScheme.error,
-            onClick = onClearHistory,
-            testTag = "settings_clear_history_row"
-        )
-        SettingsItemRow(
-            title = "Privacy & Security Architecture",
-            subtitle = "Direct BYOK requests · Android Keystore encryption",
-            icon = Icons.Rounded.Policy,
-            onClick = onOpenPrivacy,
-            testTag = "settings_privacy_row"
-        )
-        SettingsItemRow(
-            title = "Open-Source Licenses",
-            subtitle = "Jetpack Compose, Material 3, Room, OkHttp",
-            icon = Icons.Rounded.Info,
-            showDivider = false,
-            onClick = onOpenLicenses,
-            testTag = "settings_licenses_row"
-        )
+    val atonColors = LocalAtonColors.current
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, atonColors.subtleBorder)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("settings_advanced_toggle"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Advanced",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse Advanced" else "Expand Advanced",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.7f))
+                if (onOpenDefaultModel != null) {
+                    SettingsItemRow(
+                        title = "Default Model",
+                        subtitle = defaultModelSubtitle,
+                        icon = Icons.Rounded.AutoAwesome,
+                        onClick = onOpenDefaultModel,
+                        testTag = "settings_default_model_row"
+                    )
+                }
+                SettingsItemRow(
+                    title = "Agent Context & Mode",
+                    subtitle = "${prefs.defaultAgentMode.label} · ${prefs.contextCompactionLimit} msgs",
+                    icon = Icons.Rounded.Psychology,
+                    onClick = onOpenAgentSettings,
+                    testTag = "settings_agent_limits_row"
+                )
+                SettingsItemRow(
+                    title = "Category Permission Defaults",
+                    subtitle = prefs.permissionMode.label,
+                    icon = Icons.Rounded.Security,
+                    onClick = onOpenPermissionsManager,
+                    testTag = "settings_perm_defaults_row"
+                )
+                // hidden: not in reference UI (Web Search entry removed)
+                // hidden: not in reference UI (GitHub Control Center entry removed)
+                // hidden: not in reference UI (Open Native Terminal entry removed)
+                // hidden: not in reference UI (Terminal Configuration entry removed)
+                SettingsItemRow(
+                    title = "Background Tasks",
+                    subtitle = if (activeBgTasksCount > 0) "$activeBgTasksCount active · $totalBgTasksCount total" else "$totalBgTasksCount recorded",
+                    icon = Icons.Rounded.Speed,
+                    onClick = onOpenBackgroundTasks,
+                    testTag = "settings_background_tasks_row"
+                )
+                SettingsItemRow(
+                    title = "Export Workspace Summary",
+                    subtitle = "Save configuration snapshot as JSON",
+                    icon = Icons.Rounded.Download,
+                    onClick = onExportWorkspace,
+                    testTag = "settings_export_workspace_row"
+                )
+                SettingsItemRow(
+                    title = "Clear Session History",
+                    subtitle = "Delete all chat sessions & messages",
+                    icon = Icons.Rounded.DeleteForever,
+                    iconTint = MaterialTheme.colorScheme.error,
+                    onClick = onClearHistory,
+                    testTag = "settings_clear_history_row"
+                )
+                // hidden: not in reference UI (Privacy & Security Architecture entry removed)
+                SettingsItemRow(
+                    title = "Open-Source Licenses",
+                    subtitle = "Jetpack Compose, Material 3, Room, OkHttp",
+                    icon = Icons.Rounded.Info,
+                    showDivider = false,
+                    onClick = onOpenLicenses,
+                    testTag = "settings_licenses_row"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun StorageWorkspaceSectionCard(
+    workspacePath: String,
+    customSafUri: String,
+    isLimitedStorageMode: Boolean = false,
+    onOpenStorage: () -> Unit
+) {
+    val atonColors = LocalAtonColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeadingText("Storage & Workspace")
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_storage_card"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, atonColors.subtleBorder)
+        ) {
+            val basePath = workspacePath.ifBlank { "/storage/emulated/0/AtonCodeProjects" }
+            val subtitleText = when {
+                isLimitedStorageMode -> "Limited storage mode · $basePath"
+                customSafUri.isNotBlank() -> "$basePath + linked SAF folder"
+                else -> basePath
+            }
+            SettingsItemRow(
+                title = "Storage & Workspace",
+                subtitle = subtitleText,
+                icon = Icons.Rounded.Folder,
+                showDivider = false,
+                onClick = onOpenStorage,
+                testTag = "settings_storage_row"
+            )
+        }
+    }
+}
+
+@Composable
+fun CommandsExecutionSectionCard(
+    autoApproveCommands: Boolean,
+    commandTimeoutSeconds: Int,
+    onToggleAutoApprove: (Boolean) -> Unit,
+    onSelectTimeoutSeconds: (Int) -> Unit
+) {
+    val atonColors = LocalAtonColors.current
+    val timeoutOptions = listOf(30, 60, 120, 300)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeadingText("Commands & Execution")
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_commands_card"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, atonColors.subtleBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-approve commands",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Allow the AI to run shell commands inside your project workspace without asking each time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = autoApproveCommands,
+                        onCheckedChange = onToggleAutoApprove,
+                        modifier = Modifier.testTag("settings_auto_approve_commands_switch")
+                    )
+                }
+
+                HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.7f))
+
+                Text(
+                    text = "Command timeout",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    timeoutOptions.forEach { seconds ->
+                        val selected = commandTimeoutSeconds == seconds
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectTimeoutSeconds(seconds) },
+                            label = { Text("${seconds}s") },
+                            modifier = Modifier.testTag("settings_cmd_timeout_$seconds")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GitHubSettingsSectionCard(
+    activeAccount: GitHubAccountEntity?,
+    savedClientId: String,
+    isVerifyingPat: Boolean,
+    patError: String?,
+    deviceCode: GitHubDeviceCodeResponse?,
+    isPollingDevice: Boolean,
+    authError: String?,
+    onConnectPat: (String) -> Unit,
+    onClientIdChanged: (String) -> Unit,
+    onStartDeviceFlow: (String) -> Unit,
+    onCancelDeviceFlow: () -> Unit,
+    onOpenGitHub: () -> Unit,
+    onDisconnectGitHub: () -> Unit
+) {
+    val atonColors = LocalAtonColors.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var patInput by remember { mutableStateOf("") }
+    var showPat by remember { mutableStateOf(false) }
+    var clientIdInput by remember(savedClientId) { mutableStateOf(savedClientId) }
+
+    LaunchedEffect(deviceCode?.userCode) {
+        val code = deviceCode?.userCode?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        clipboard.setText(AnnotatedString(code))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeadingText("GitHub")
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_github_card"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, atonColors.subtleBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (activeAccount != null && activeAccount.isConnected) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            if (activeAccount.avatarUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = activeAccount.avatarUrl,
+                                    contentDescription = "@${activeAccount.login} avatar",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeAccount.displayName.ifBlank { activeAccount.login },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "@${activeAccount.login}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenGitHub,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_github_open_btn")
+                        ) {
+                            Text("Open GitHub")
+                        }
+                        OutlinedButton(
+                            onClick = onDisconnectGitHub,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, atonColors.subtleBorder),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_github_disconnect_btn")
+                        ) {
+                            Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Personal Access Token",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    OutlinedTextField(
+                        value = patInput,
+                        onValueChange = { patInput = it },
+                        label = { Text("GitHub PAT (classic or fine-grained)") },
+                        placeholder = { Text("ghp_... or github_pat_...") },
+                        singleLine = true,
+                        visualTransformation = if (showPat) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showPat = !showPat },
+                                modifier = Modifier.testTag("settings_github_pat_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (showPat) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPat) "Hide token" else "Show token"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_github_pat_input")
+                    )
+                    if (!patError.isNullOrBlank()) {
+                        Text(
+                            text = patError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("settings_github_pat_error")
+                        )
+                    }
+                    Button(
+                        onClick = { onConnectPat(patInput) },
+                        enabled = patInput.isNotBlank() && !isVerifyingPat,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_github_pat_connect_btn")
+                    ) {
+                        if (isVerifyingPat) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(if (isVerifyingPat) "Verifying…" else "Verify & Connect")
+                    }
+
+                    HorizontalDivider(color = atonColors.subtleBorder.copy(alpha = 0.7f))
+
+                    Text(
+                        text = "Browser OAuth (Device Flow)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Create at github.com/settings/developers → New OAuth App → Enable Device Flow",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = clientIdInput,
+                        onValueChange = {
+                            clientIdInput = it
+                            onClientIdChanged(it)
+                        },
+                        label = { Text("GitHub OAuth Client ID") },
+                        placeholder = { Text("Ov23li...") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_github_client_id_input")
+                    )
+
+                    if (deviceCode != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, atonColors.subtleBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Code copied to clipboard — enter it in browser:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = deviceCode.userCode,
+                                        style = MaterialTheme.typography.headlineSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.testTag("settings_github_device_user_code")
+                                    )
+                                    TextButton(
+                                        onClick = { clipboard.setText(AnnotatedString(deviceCode.userCode)) },
+                                        modifier = Modifier.testTag("settings_github_copy_code_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy code",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Copy")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            val uri = Uri.parse(deviceCode.verificationUri.ifBlank { "https://github.com/login/device" })
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_github_open_device_url_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenInBrowser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Open github.com/login/device", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onCancelDeviceFlow,
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, atonColors.subtleBorder),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_github_cancel_device_btn")
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                }
+                                if (isPollingDevice) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Text(
+                                            text = "Waiting for browser authorization…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = { onStartDeviceFlow(clientIdInput) },
+                            enabled = clientIdInput.isNotBlank() && !isPollingDevice,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_github_browser_login_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Login with Browser")
+                        }
+                    }
+
+                    if (!authError.isNullOrBlank()) {
+                        Text(
+                            text = authError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("settings_github_auth_error")
+                        )
+                    }
+                }
+            }
+        }
     }
 }

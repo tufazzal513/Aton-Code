@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,21 +24,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -47,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +66,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.atoncode.app.core.background.VoiceCompletionHelper
 import com.atoncode.app.core.database.BackgroundTaskStatus
@@ -84,7 +92,7 @@ import kotlinx.coroutines.launch
 import java.nio.charset.StandardCharsets
 
 private enum class ActiveSettingsDialog {
-    AGENT, DEFAULT_MODEL, DIAGNOSTICS, WEB_SEARCH, MCP, PERMISSIONS, TERMINAL,
+    AGENT, WEB_SEARCH, MCP, PERMISSIONS,
     BACKGROUND_TASKS, CLEAR_HISTORY, PRIVACY, LICENSES
 }
 
@@ -96,8 +104,8 @@ fun SettingsScreen(
     onOpenProviderDetail: (String) -> Unit,
     onOpenAddProvider: (String?) -> Unit,
     onOpenModels: (String?) -> Unit,
-    onOpenTerminal: () -> Unit = {},
     onOpenGitHub: () -> Unit = {},
+    onOpenStorage: () -> Unit = {},
     onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -110,6 +118,7 @@ fun SettingsScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     var activeDialog by remember { mutableStateOf<ActiveSettingsDialog?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showChooseProviderSheet by remember { mutableStateOf(false) }
     var showCustomProviderDialog by remember { mutableStateOf(false) }
     var customDialogEditingProvider by remember { mutableStateOf<ProviderEntity?>(null) }
@@ -123,6 +132,9 @@ fun SettingsScreen(
     var editingCommand by remember { mutableStateOf<CustomCommandEntity?>(null) }
     var showSkillDialog by remember { mutableStateOf(false) }
     var editingSkill by remember { mutableStateOf<SkillEntity?>(null) }
+    var showBackupMenu by remember { mutableStateOf(false) }
+    var showExportWithKeysConfirm by remember { mutableStateOf(false) }
+    var showPasteBackupDialog by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -146,12 +158,31 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    val json = viewModel.buildProvidersBackupJson()
+                    val json = viewModel.buildProvidersBackupJson(includeKeys = false)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(StandardCharsets.UTF_8))
                     }
                 }.onSuccess {
                     snackbarHostState.showSnackbar("Providers backup exported ✓")
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar(err.message ?: "Export failed")
+                }
+            }
+        }
+    }
+
+    val exportProvidersWithKeysLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val json = viewModel.buildProvidersBackupJson(includeKeys = true)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(StandardCharsets.UTF_8))
+                    }
+                }.onSuccess {
+                    snackbarHostState.showSnackbar("Providers backup with keys exported ✓")
                 }.onFailure { err ->
                     snackbarHostState.showSnackbar(err.message ?: "Export failed")
                 }
@@ -168,7 +199,11 @@ fun SettingsScreen(
                     it.readText()
                 }
             }.onSuccess { raw ->
-                if (!raw.isNullOrBlank()) {
+                if (raw.isNullOrBlank()) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Selected file is empty.")
+                    }
+                } else {
                     viewModel.importProvidersBackupJson(raw)
                 }
             }.onFailure { err ->
@@ -177,6 +212,20 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshTermuxOnResume()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshTermuxOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(uiState.statusMessage) {
@@ -285,7 +334,8 @@ fun SettingsScreen(
                                     },
                                     onDelete = { deleteConfirmProvider = provider },
                                     onOpenKeys = { keysDialogProviderId = provider.id },
-                                    onFetchModels = { viewModel.fetchModelsForProvider(provider.id) }
+                                    onFetchModels = { viewModel.fetchModelsForProvider(provider.id) },
+                                    onOpenModels = { onOpenModels(provider.id) }
                                 )
                             }
                         }
@@ -343,7 +393,8 @@ fun SettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
                             onClick = { exportProvidersLauncher.launch("aton-providers-backup.json") },
@@ -358,7 +409,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    val json = viewModel.buildProvidersBackupJson()
+                                    val json = viewModel.buildProvidersBackupJson(includeKeys = false)
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_SUBJECT, "ATON CODE Providers Backup")
@@ -376,7 +427,7 @@ fun SettingsScreen(
                             Text("Share", color = MaterialTheme.colorScheme.onSurface)
                         }
                         OutlinedButton(
-                            onClick = { importProvidersLauncher.launch(arrayOf("application/json", "text/*")) },
+                            onClick = { importProvidersLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, atonColors.subtleBorder),
                             modifier = Modifier
@@ -384,6 +435,72 @@ fun SettingsScreen(
                                 .testTag("settings_import_providers_btn")
                         ) {
                             Text("Import", color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showBackupMenu = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("settings_backup_more_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "More backup options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showBackupMenu,
+                                onDismissRequest = { showBackupMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Paste JSON") },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        showPasteBackupDialog = true
+                                    },
+                                    modifier = Modifier.testTag("settings_paste_json_menu_item")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export with keys") },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        showExportWithKeysConfirm = true
+                                    },
+                                    modifier = Modifier.testTag("settings_export_with_keys_menu_item")
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showPasteBackupDialog = true },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, atonColors.subtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_paste_json_btn")
+                    ) {
+                        Text("Paste JSON", color = MaterialTheme.colorScheme.onSurface)
+                    }
+
+                    uiState.importProgress?.let { (done, total) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .testTag("settings_import_progress"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "Importing providers... ($done / $total)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -559,37 +676,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. MODELS & DIAGNOSTICS SHORTCUTS (kept accessible cleanly)
-            item {
-                SettingsCard(title = "Models & Diagnostics") {
-                    SettingsItemRow(
-                        title = "Default Model",
-                        subtitle = if (prefs.defaultModelId.isNotBlank()) {
-                            "${defaultProvider?.name ?: prefs.defaultProviderId} · ${prefs.defaultModelId}"
-                        } else {
-                            "${defaultProvider?.name ?: prefs.defaultProviderId} (not set)"
-                        },
-                        icon = Icons.Rounded.AutoAwesome,
-                        onClick = { activeDialog = ActiveSettingsDialog.DEFAULT_MODEL },
-                        testTag = "settings_default_model_row"
-                    )
-                    SettingsItemRow(
-                        title = "Models & Discovery",
-                        subtitle = "${uiState.models.size} cached/manual model(s) · set context windows",
-                        icon = Icons.Rounded.AutoAwesome,
-                        onClick = { onOpenModels(prefs.defaultProviderId) },
-                        testTag = "settings_models_row"
-                    )
-                    SettingsItemRow(
-                        title = "Provider Diagnostics",
-                        subtitle = "${uiState.providerConnections.count { it.status == ConnectionStatus.CONNECTED.name }} connected · view latency & errors",
-                        icon = Icons.Rounded.Speed,
-                        showDivider = false,
-                        onClick = { activeDialog = ActiveSettingsDialog.DIAGNOSTICS },
-                        testTag = "settings_diagnostics_row"
-                    )
-                }
-            }
+            // hidden: not in reference UI (Models & Diagnostics card removed; Models moved to provider card)
 
             // 4. AUTO-APPROVE ALL PERMISSIONS (Screen 24)
             item {
@@ -600,6 +687,45 @@ fun SettingsScreen(
                             if (enabled) PermissionMode.FULL_PROJECT_ACCESS else PermissionMode.ASK_EVERY_TIME
                         )
                     }
+                )
+            }
+
+            // 4b. STORAGE & WORKSPACE
+            item {
+                StorageWorkspaceSectionCard(
+                    workspacePath = uiState.storageStatus.workspaceRootPath,
+                    customSafUri = prefs.customSafWorkspaceUri,
+                    isLimitedStorageMode = uiState.storageStatus.isLimitedStorageMode,
+                    onOpenStorage = onOpenStorage
+                )
+            }
+
+            // 4c. COMMANDS & EXECUTION
+            item {
+                CommandsExecutionSectionCard(
+                    autoApproveCommands = prefs.autoApproveCommands,
+                    commandTimeoutSeconds = prefs.commandTimeoutSeconds,
+                    onToggleAutoApprove = viewModel::setAutoApproveCommands,
+                    onSelectTimeoutSeconds = viewModel::setCommandTimeoutSeconds
+                )
+            }
+
+            // 4d. GITHUB (PAT & BROWSER DEVICE FLOW)
+            item {
+                GitHubSettingsSectionCard(
+                    activeAccount = uiState.gitHubActiveAccount,
+                    savedClientId = prefs.githubClientId,
+                    isVerifyingPat = uiState.isVerifyingGitHubPat,
+                    patError = uiState.gitHubPatError,
+                    deviceCode = uiState.gitHubDeviceCode,
+                    isPollingDevice = uiState.isPollingGitHubDevice,
+                    authError = uiState.gitHubAuthError,
+                    onConnectPat = viewModel::connectGitHubWithPat,
+                    onClientIdChanged = viewModel::setGitHubClientId,
+                    onStartDeviceFlow = viewModel::startGitHubDeviceFlow,
+                    onCancelDeviceFlow = viewModel::cancelGitHubDeviceFlow,
+                    onOpenGitHub = onOpenGitHub,
+                    onDisconnectGitHub = viewModel::disconnectGitHub
                 )
             }
 
@@ -624,7 +750,17 @@ fun SettingsScreen(
             item {
                 ReasoningEffortCard(
                     currentEffort = prefs.reasoningEffort,
-                    onSelectEffort = viewModel::setReasoningEffort
+                    onSelectEffort = viewModel::setReasoningEffort,
+                    maxOutputTokens = prefs.maxOutputTokens,
+                    onMaxOutputTokensChange = viewModel::setMaxOutputTokens,
+                    temperature = prefs.temperature,
+                    onTemperatureChange = viewModel::setTemperature,
+                    contextLimit = prefs.contextCompactionLimit,
+                    onContextLimitChange = viewModel::setContextCompactionLimit,
+                    contextStrategy = prefs.contextStrategy,
+                    onContextStrategyChange = viewModel::setContextStrategy,
+                    aiResponseLanguage = prefs.aiResponseLanguage,
+                    onAiResponseLanguageChange = viewModel::setAiResponseLanguage
                 )
             }
 
@@ -652,19 +788,25 @@ fun SettingsScreen(
                 )
             }
 
-            // 8. PERMISSION RULES (Screens 31-36)
+            // 7. PERMISSION RULES (Screens 31-36)
             item {
+                val mergedRules = remember(uiState.projectPermissionRules, uiState.permissionRules) {
+                    uiState.projectPermissionRules + uiState.permissionRules
+                }
                 PermissionRulesSectionCard(
-                    rules = uiState.permissionRules,
+                    rules = mergedRules,
                     onDeleteRule = viewModel::deletePermissionRule,
                     onAddRuleClick = { showAddPermRuleDialog = true }
                 )
             }
 
-            // 9. CUSTOM COMMANDS (Screens 37-39)
+            // 8. CUSTOM COMMANDS (Screens 37-39)
             item {
+                val mergedCommands = remember(uiState.customCommands, uiState.projectCustomCommands) {
+                    uiState.customCommands + uiState.projectCustomCommands
+                }
                 CustomCommandsSectionCard(
-                    commands = uiState.customCommands,
+                    commands = mergedCommands,
                     onAddCommandClick = {
                         editingCommand = null
                         showCommandDialog = true
@@ -677,10 +819,13 @@ fun SettingsScreen(
                 )
             }
 
-            // 10. SKILLS (Screens 37, 40-41)
+            // 9. SKILLS (Screens 37, 40-41)
             item {
+                val mergedSkills = remember(uiState.skills, uiState.projectSkills) {
+                    uiState.skills + uiState.projectSkills
+                }
                 SkillsSectionCard(
-                    skills = uiState.skills,
+                    skills = mergedSkills,
                     onAddSkillClick = {
                         editingSkill = null
                         showSkillDialog = true
@@ -697,11 +842,13 @@ fun SettingsScreen(
             item {
                 AppearanceSectionCard(
                     currentTheme = prefs.themeMode,
-                    onSelectTheme = viewModel::setThemeMode
+                    currentLanguage = prefs.appLanguage,
+                    onSelectTheme = viewModel::setThemeMode,
+                    onSelectLanguage = viewModel::setAppLanguage
                 )
             }
 
-            // 12. CONNECTION (Screens 42-43)
+            // 12. CONNECTION & TERMUX
             item {
                 val activeProjectPath = remember(uiState.projects, prefs.terminalDefaultWorkingDir) {
                     prefs.terminalDefaultWorkingDir.ifBlank {
@@ -714,33 +861,33 @@ fun SettingsScreen(
                 )
             }
 
+            item {
+                TermuxSectionCard(
+                    termuxLastCheckedAt = prefs.termuxLastCheckedAt,
+                    termuxLastError = prefs.termuxLastError,
+                    termuxStatus = uiState.termuxStatus,
+                    termuxRelease = uiState.termuxRelease,
+                    termuxAccessLevel = prefs.termuxAccessLevel,
+                    termuxAgentEnabled = prefs.termuxAgentEnabled,
+                    appLanguage = prefs.appLanguage,
+                    isCheckingTermux = uiState.isCheckingTermux,
+                    termuxBridge = viewModel.termuxBridge,
+                    onTestConnection = viewModel::testTermuxConnection,
+                    onOpenTermuxApp = viewModel::openTermuxApp,
+                    onDisconnectTermux = viewModel::disconnectTermux,
+                    onCheckTermuxUpdate = viewModel::checkForTermuxUpdate,
+                    onDismissTermuxRelease = viewModel::dismissTermuxReleaseCheck,
+                    onSelectTermuxAccessLevel = viewModel::setTermuxAccessLevel,
+                    onToggleTermuxAgentEnabled = viewModel::setTermuxAgentEnabled
+                )
+            }
+
             // 13. ABOUT (Screens 42-43)
             item {
                 AboutSectionCard()
             }
 
-            // 14. ADVANCED & TOOLS (preserves existing GitHub, Terminal, Web Search & Diagnostics workflows)
-            item {
-                val activeBgCount = uiState.backgroundTasks.count {
-                    it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED
-                }
-                AdvancedToolsSectionCard(
-                    prefs = prefs,
-                    activeBgTasksCount = activeBgCount,
-                    totalBgTasksCount = uiState.backgroundTasks.size,
-                    onOpenAgentSettings = { activeDialog = ActiveSettingsDialog.AGENT },
-                    onOpenPermissionsManager = { activeDialog = ActiveSettingsDialog.PERMISSIONS },
-                    onOpenWebSearch = { activeDialog = ActiveSettingsDialog.WEB_SEARCH },
-                    onOpenGitHub = onOpenGitHub,
-                    onOpenTerminal = onOpenTerminal,
-                    onOpenTerminalSettings = { activeDialog = ActiveSettingsDialog.TERMINAL },
-                    onOpenBackgroundTasks = { activeDialog = ActiveSettingsDialog.BACKGROUND_TASKS },
-                    onExportWorkspace = { exportLauncher.launch("aton-code-backup.json") },
-                    onClearHistory = { activeDialog = ActiveSettingsDialog.CLEAR_HISTORY },
-                    onOpenPrivacy = { activeDialog = ActiveSettingsDialog.PRIVACY },
-                    onOpenLicenses = { activeDialog = ActiveSettingsDialog.LICENSES }
-                )
-            }
+            // hidden: not in reference UI (Advanced section removed; model params moved to Reasoning card and Clear History moved to Sessions screen)
         }
     }
 
@@ -748,42 +895,11 @@ fun SettingsScreen(
         ActiveSettingsDialog.AGENT -> AgentSettingsDialog(
             prefs = prefs,
             onDismiss = { activeDialog = null },
-            onSave = { mode, effort, iters, ctx ->
+            onSave = { mode, effort, ctx ->
                 viewModel.setDefaultAgentMode(mode)
                 viewModel.setReasoningEffort(effort)
-                viewModel.setMaxIterations(iters)
                 viewModel.setContextCompactionLimit(ctx)
             }
-        )
-        ActiveSettingsDialog.DEFAULT_MODEL -> DefaultModelDialog(
-            providers = uiState.providers,
-            currentProviderId = prefs.defaultProviderId,
-            currentModelId = prefs.defaultModelId,
-            onDismiss = { activeDialog = null },
-            onSave = viewModel::setDefaultProviderAndModel
-        )
-        ActiveSettingsDialog.DIAGNOSTICS -> AlertDialog(
-            onDismissRequest = { activeDialog = null },
-            title = { Text("Provider Diagnostics") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (uiState.providerConnections.isEmpty()) {
-                        Text(
-                            "No connection tests have been run yet. Tap Test Connection in Settings or inside a provider detail screen.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    } else {
-                        uiState.providerConnections.forEach { conn ->
-                            val name = uiState.providers.firstOrNull { it.id == conn.providerId }?.name ?: conn.providerId
-                            Text(
-                                text = "$name (${conn.status}${conn.latencyMs?.let { ", ${it}ms" } ?: ""}): ${conn.diagnosticMessage}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { activeDialog = null }) { Text("Close") } }
         )
         ActiveSettingsDialog.WEB_SEARCH -> WebSearchConfigDialog(
             prefs = prefs,
@@ -813,13 +929,6 @@ fun SettingsScreen(
             rules = uiState.permissionRules,
             onUpdatePermissionMode = viewModel::setPermissionMode,
             onUpdateRule = viewModel::updatePermissionRule,
-            onDismiss = { activeDialog = null }
-        )
-        ActiveSettingsDialog.TERMINAL -> TerminalSettingsDialog(
-            prefs = prefs,
-            defaultWorkspacePath = viewModel.defaultTerminalWorkspacePath(),
-            onSave = viewModel::saveTerminalSettings,
-            onResetDefaults = viewModel::resetTerminalDefaults,
             onDismiss = { activeDialog = null }
         )
         ActiveSettingsDialog.BACKGROUND_TASKS -> BackgroundTasksDialog(
@@ -1042,6 +1151,73 @@ fun SettingsScreen(
                 showChooseFallbackSheet = false
             },
             onDismiss = { showChooseFallbackSheet = false }
+        )
+    }
+
+    if (showExportWithKeysConfirm) {
+        AlertDialog(
+            onDismissRequest = { showExportWithKeysConfirm = false },
+            title = { Text("Export with keys?") },
+            text = {
+                Text("This file will contain your API keys in plain text. Keep it private.")
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportWithKeysConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExportWithKeysConfirm = false
+                        exportProvidersWithKeysLauncher.launch("aton-providers-backup-with-keys.json")
+                    },
+                    modifier = Modifier.testTag("export_with_keys_confirm_btn")
+                ) {
+                    Text("Export", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+
+    if (showPasteBackupDialog) {
+        var pastedJson by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showPasteBackupDialog = false },
+            title = { Text("Paste providers JSON") },
+            text = {
+                OutlinedTextField(
+                    value = pastedJson,
+                    onValueChange = { pastedJson = it },
+                    label = { Text("Backup JSON") },
+                    placeholder = { Text("{\"format\":\"clozed-providers\", ...}") },
+                    minLines = 5,
+                    maxLines = 10,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_paste_json_input")
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteBackupDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val content = pastedJson.trim()
+                        showPasteBackupDialog = false
+                        if (content.isNotEmpty()) {
+                            viewModel.importProvidersBackupJson(content)
+                        }
+                    },
+                    enabled = pastedJson.isNotBlank(),
+                    modifier = Modifier.testTag("settings_paste_json_confirm_btn")
+                ) {
+                    Text("Import")
+                }
+            }
         )
     }
 }

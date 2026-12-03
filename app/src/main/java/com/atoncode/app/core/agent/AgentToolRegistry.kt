@@ -10,14 +10,22 @@ import com.atoncode.app.domain.model.AgentMode
  */
 class AgentToolRegistry(
     customTools: List<AgentTool>? = null,
-    terminalEngine: TerminalEngine? = null
+    terminalEngine: TerminalEngine? = null,
+    termuxGateway: TermuxAgentGateway? = null,
+    includeWorkspaceShellTools: Boolean = false
 ) {
     private val toolsByName: LinkedHashMap<String, AgentTool> = linkedMapOf<String, AgentTool>().apply {
         val resolved = customTools ?: buildList {
             addAll(createInspectionReadAndAnalysisTools())
             addAll(createMutationTools())
+            if (includeWorkspaceShellTools) {
+                addAll(createWorkspaceAndShellTools())
+            }
             if (terminalEngine != null) {
                 addAll(createTerminalTools(terminalEngine))
+            }
+            if (termuxGateway != null) {
+                addAll(createTermuxTools(termuxGateway))
             }
         }
         resolved.forEach { put(it.name, it) }

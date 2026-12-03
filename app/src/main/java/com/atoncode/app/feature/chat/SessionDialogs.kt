@@ -44,12 +44,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontWeight
 import com.atoncode.app.core.database.ApiKeyMetadataEntity
 import com.atoncode.app.core.database.ModelEntity
 import com.atoncode.app.core.database.ProviderEntity
 import com.atoncode.app.core.ui.theme.LocalAtonColors
 import com.atoncode.app.domain.model.AgentMode
 import com.atoncode.app.domain.model.ContextStrategy
+import com.atoncode.app.domain.model.PermissionMode
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -149,12 +152,7 @@ fun CopyFromProjectChatDialog(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            val docId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-            sourceFolder = if (!docId.isNullOrBlank()) {
-                if (docId.startsWith("primary:")) "/storage/emulated/0/${docId.removePrefix("primary:")}" else docId
-            } else {
-                uri.lastPathSegment?.substringAfterLast(':')?.let { "/storage/emulated/0/$it" } ?: uri.toString()
-            }
+            sourceFolder = com.atoncode.app.core.files.ProjectPathResolver.formatTreeUriDisplayPath(uri)
         }
     }
 
@@ -227,7 +225,11 @@ fun ProviderModelPickerDialog(
     onApply: (providerId: String, modelId: String, preferredApiKeyId: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedProviderId by remember { mutableStateOf(initialProviderId) }
+    val safeInitialProvider = remember(providers, initialProviderId) {
+        providers.firstOrNull { it.id == initialProviderId }?.id
+            ?: providers.firstOrNull()?.id.orEmpty()
+    }
+    var selectedProviderId by remember(safeInitialProvider) { mutableStateOf(safeInitialProvider) }
     var customModelInput by remember { mutableStateOf(initialModelId) }
     var selectedKeyId by remember { mutableStateOf(initialPreferredKeyId) }
 
@@ -243,106 +245,116 @@ fun ProviderModelPickerDialog(
         title = { Text("Provider, Key & Model") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(170.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(providers, key = { it.id }) { p ->
-                        val isSelected = p.id == selectedProviderId
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selectedProviderId = p.id
-                                    selectedKeyId = null
-                                    val fallbackModel = p.customModelId.ifBlank { p.defaultModelId }
-                                    if (fallbackModel.isNotBlank()) {
-                                        customModelInput = fallbackModel
-                                    }
-                                },
-                            shape = MaterialTheme.shapes.small,
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Row(
+                if (providers.isEmpty()) {
+                    Text(
+                        text = "No enabled providers configured. Add and enable a provider in Settings first.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(170.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(providers, key = { it.id }) { p ->
+                            val isSelected = p.id == selectedProviderId
+                            Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .clickable {
+                                        selectedProviderId = p.id
+                                        selectedKeyId = null
+                                        val fallbackModel = p.customModelId.ifBlank { p.defaultModelId }
+                                        if (fallbackModel.isNotBlank()) {
+                                            customModelInput = fallbackModel
+                                        }
+                                    },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
                             ) {
-                                Text(p.name, style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    p.connectionStatus,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(p.name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        p.connectionStatus,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (providerKeys.isNotEmpty()) {
+                        Text("API Key Selection", style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedKeyId == null,
+                                onClick = { selectedKeyId = null },
+                                label = { Text("Auto / Default") }
+                            )
+                            providerKeys.forEach { k ->
+                                FilterChip(
+                                    selected = selectedKeyId == k.id,
+                                    onClick = { selectedKeyId = k.id },
+                                    label = { Text("${k.label} (${k.maskedPreview})") }
                                 )
                             }
                         }
                     }
-                }
 
-                if (providerKeys.isNotEmpty()) {
-                    Text("API Key Selection", style = MaterialTheme.typography.titleSmall)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedKeyId == null,
-                            onClick = { selectedKeyId = null },
-                            label = { Text("Auto / Default") }
-                        )
-                        providerKeys.forEach { k ->
-                            FilterChip(
-                                selected = selectedKeyId == k.id,
-                                onClick = { selectedKeyId = k.id },
-                                label = { Text("${k.label} (${k.maskedPreview})") }
-                            )
+                    if (providerModels.isNotEmpty()) {
+                        Text("Available Models", style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            providerModels.take(12).forEach { m ->
+                                FilterChip(
+                                    selected = customModelInput == m.modelId,
+                                    onClick = { customModelInput = m.modelId },
+                                    label = { Text(m.modelId) }
+                                )
+                            }
                         }
                     }
-                }
 
-                if (providerModels.isNotEmpty()) {
-                    Text("Available Models", style = MaterialTheme.typography.titleSmall)
-                    Row(
+                    OutlinedTextField(
+                        value = customModelInput,
+                        onValueChange = { customModelInput = it },
+                        label = { Text("Model ID") },
+                        placeholder = { Text("Enter exact provider model ID") },
+                        singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        providerModels.take(12).forEach { m ->
-                            FilterChip(
-                                selected = customModelInput == m.modelId,
-                                onClick = { customModelInput = m.modelId },
-                                label = { Text(m.modelId) }
-                            )
-                        }
-                    }
+                            .testTag("session_model_input")
+                    )
                 }
-
-                OutlinedTextField(
-                    value = customModelInput,
-                    onValueChange = { customModelInput = it },
-                    label = { Text("Model ID") },
-                    placeholder = { Text("Enter exact provider model ID") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("session_model_input")
-                )
             }
         },
         dismissButton = {
             Row {
-                TextButton(
-                    onClick = {
-                        onDismiss()
-                        onOpenModels(selectedProviderId)
-                    }
-                ) { Text("Discover") }
+                if (selectedProviderId.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenModels(selectedProviderId)
+                        }
+                    ) { Text("Discover") }
+                }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }
         },
@@ -352,6 +364,7 @@ fun ProviderModelPickerDialog(
                     onApply(selectedProviderId, customModelInput.trim(), selectedKeyId)
                     onDismiss()
                 },
+                enabled = selectedProviderId.isNotBlank() && customModelInput.isNotBlank(),
                 modifier = Modifier.testTag("apply_session_model_button")
             ) { Text("Apply") }
         }
@@ -509,6 +522,132 @@ fun ChatContextDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
+fun PermissionModePickerDialog(
+    currentMode: PermissionMode,
+    onSelectMode: (PermissionMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Permission Mode") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PermissionMode.entries.forEach { mode ->
+                    val selected = mode == currentMode
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelectMode(mode)
+                                onDismiss()
+                            }
+                            .testTag("permission_mode_option_${mode.name.lowercase()}"),
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else LocalAtonColors.current.subtleBorder
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(mode.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                mode.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+fun SelectTextDialog(
+    text: String,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select text") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(280.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
+fun EditMessageDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit message") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_message_input")
+                )
+                Text(
+                    text = "Saving re-runs from this message and removes replies after it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val trimmed = draft.trim()
+                    if (trimmed.isNotEmpty()) {
+                        onSave(trimmed)
+                        onDismiss()
+                    }
+                },
+                enabled = draft.isNotBlank(),
+                modifier = Modifier.testTag("save_edited_message_button")
+            ) {
+                Text("Save & Send", fontWeight = FontWeight.SemiBold)
+            }
         }
     )
 }

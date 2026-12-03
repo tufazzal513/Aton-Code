@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -28,8 +29,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,10 +60,10 @@ fun TerminalOutputView(
     isTruncated: Boolean,
     truncationNotice: String?,
     onQuickCommand: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val atonColors = LocalAtonColors.current
-    val listState = rememberLazyListState()
 
     LaunchedEffect(lines.size, autoScroll) {
         if (autoScroll && lines.isNotEmpty()) {
@@ -120,14 +127,16 @@ fun TerminalOutputView(
                     }
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "Android POSIX Terminal Ready",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "Welcome to ATON Terminal",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Commands execute in the app's sandboxed POSIX workspace using real Android shell utilities.",
+                        text = "Interactive POSIX workspace using real Android shell utilities. Package managers (pkg / apt) are not bundled — install Termux for a full Linux package ecosystem.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     FlowRow(
@@ -156,7 +165,21 @@ fun TerminalOutputView(
                     }
                 }
             } else {
-                SelectionContainer {
+                var currentFontSize by remember(fontSizeSp) {
+                    mutableFloatStateOf(fontSizeSp.toFloat())
+                }
+
+                SelectionContainer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, _, zoom, _ ->
+                                if (zoom != 1f) {
+                                    currentFontSize = (currentFontSize * zoom).coerceIn(8f, 28f)
+                                }
+                            }
+                        }
+                ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -171,13 +194,15 @@ fun TerminalOutputView(
                                 TerminalOutputType.STATUS -> MaterialTheme.colorScheme.secondary
                                 TerminalOutputType.STDOUT -> MaterialTheme.colorScheme.onSurface
                             }
+                            val annotated = androidx.compose.runtime.remember(line.text, textColor) {
+                                com.atoncode.app.core.terminal.TerminalAnsiParser.parse(line.text, textColor)
+                            }
                             Text(
-                                text = line.text,
+                                text = annotated,
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = fontSizeSp.sp,
-                                lineHeight = (fontSizeSp + 5).sp,
+                                fontSize = currentFontSize.sp,
+                                lineHeight = (currentFontSize + 5f).sp,
                                 fontWeight = if (line.type == TerminalOutputType.COMMAND_INPUT) FontWeight.SemiBold else FontWeight.Normal,
-                                color = textColor,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

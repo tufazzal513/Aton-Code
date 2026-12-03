@@ -52,6 +52,7 @@ class TerminalSession(
     private val commandBuffers = LinkedHashMap<String, CommandScopedOutputBuffer>()
     private val commandResults = LinkedHashMap<String, TerminalResult>()
     private val commandHistory = ArrayDeque<String>()
+    private val envVars = linkedMapOf<String, String>()
     private var latestEnvInfo: TerminalEnvironmentInfo? = null
 
     private val createdAt = System.currentTimeMillis()
@@ -67,6 +68,12 @@ class TerminalSession(
         )
     )
     val snapshot: StateFlow<TerminalSessionSnapshot> = _snapshot.asStateFlow()
+
+    fun updateTitle(newTitle: String) {
+        synchronized(stateLock) {
+            _snapshot.update { it.copy(title = newTitle.trim(), lastUpdatedAt = System.currentTimeMillis()) }
+        }
+    }
 
     fun currentWorkingDirectory(): File = synchronized(stateLock) { workingDir }
 
@@ -89,6 +96,22 @@ class TerminalSession(
             }
         }
         publishSnapshot()
+    }
+
+    fun setEnvVar(key: String, value: String) {
+        synchronized(stateLock) {
+            envVars[key] = value
+        }
+    }
+
+    fun removeEnvVar(key: String) {
+        synchronized(stateLock) {
+            envVars.remove(key)
+        }
+    }
+
+    fun snapshotEnvVars(): Map<String, String> = synchronized(stateLock) {
+        envVars.toMap()
     }
 
     fun updateOutputLimits(maxLines: Int, maxBytes: Int = 256 * 1024) {
