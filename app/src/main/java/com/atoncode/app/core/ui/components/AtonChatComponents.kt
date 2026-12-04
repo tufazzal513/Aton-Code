@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -30,13 +31,17 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +52,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -58,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.contentOrNull
 import com.atoncode.app.core.database.MessageEntity
 import com.atoncode.app.core.database.ToolExecutionEntity
+import com.atoncode.app.core.ui.theme.AtonMonoTypography
 import com.atoncode.app.core.ui.theme.JetBrainsMonoFontFamily
 import com.atoncode.app.core.ui.theme.LocalAtonColors
 import com.atoncode.app.domain.model.PermissionCategory
@@ -129,6 +136,7 @@ fun GroupedToolExecutionsBlock(
     onAnswerQuestion: ((questionId: String, answer: String) -> Unit)? = null,
     onOpenInTermux: ((command: String, workingDirectory: String?) -> Unit)? = null,
     onRerunTermuxCommand: ((command: String, workingDirectory: String?) -> Unit)? = null,
+    onOpenFileInEditor: ((relativePath: String, lineNumber: Int?) -> Unit)? = null,
     onCopied: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -179,6 +187,7 @@ fun GroupedToolExecutionsBlock(
                         onAnswerQuestion = onAnswerQuestion,
                         onOpenInTermux = onOpenInTermux,
                         onRerunTermuxCommand = onRerunTermuxCommand,
+                        onOpenFileInEditor = onOpenFileInEditor,
                         onCopied = onCopied
                     )
                 }
@@ -194,6 +203,7 @@ private fun ToolGroupSegmentView(
     onAnswerQuestion: ((questionId: String, answer: String) -> Unit)? = null,
     onOpenInTermux: ((command: String, workingDirectory: String?) -> Unit)? = null,
     onRerunTermuxCommand: ((command: String, workingDirectory: String?) -> Unit)? = null,
+    onOpenFileInEditor: ((relativePath: String, lineNumber: Int?) -> Unit)? = null,
     onCopied: ((String) -> Unit)? = null
 ) {
     val items = segment.items
@@ -207,6 +217,7 @@ private fun ToolGroupSegmentView(
             onAnswerQuestion = { answer -> onAnswerQuestion?.invoke(single.id, answer) },
             onOpenInTermux = onOpenInTermux,
             onRerunTermuxCommand = onRerunTermuxCommand,
+            onOpenFileInEditor = onOpenFileInEditor,
             onCopied = onCopied
         )
         return
@@ -223,21 +234,21 @@ private fun ToolGroupSegmentView(
     var showAllRows by remember(firstKey) { mutableStateOf(false) }
     val atonColors = LocalAtonColors.current
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (collapsedItems.isNotEmpty()) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, atonColors.subtleBorder),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("grouped_tools_block")
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { groupExpanded = !groupExpanded },
+                            .clickable { groupExpanded = !groupExpanded }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -250,12 +261,12 @@ private fun ToolGroupSegmentView(
                                 imageVector = if (anyFailed) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
                                 contentDescription = null,
                                 tint = if (anyFailed) MaterialTheme.colorScheme.error else atonColors.success,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = "Worked on $collapsedStepCount step${if (collapsedStepCount == 1) "" else "s"}",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -272,32 +283,40 @@ private fun ToolGroupSegmentView(
                         val (visibleItems, totalItemsCount) = remember(collapsedItems, showAllRows) {
                             com.atoncode.app.feature.chat.visibleRecentRows(collapsedItems, showAllRows)
                         }
-                        Column(
-                            modifier = Modifier.padding(top = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (totalItemsCount > 0) {
-                                TextButton(
-                                    onClick = { showAllRows = true },
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                    modifier = Modifier.testTag("show_all_tool_steps_button")
-                                ) {
-                                    Text(
-                                        text = "Show all $totalItemsCount",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (totalItemsCount > 0) {
+                                    TextButton(
+                                        onClick = { showAllRows = true },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier.testTag("show_all_tool_steps_button")
+                                    ) {
+                                        Text(
+                                            text = "Show all $totalItemsCount",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                visibleItems.forEach { item ->
+                                    ToolExecutionCard(
+                                        execution = item.primary,
+                                        repeatCount = item.repeatCount,
+                                        embeddedInGroup = true,
+                                        onAnswerQuestion = { answer -> onAnswerQuestion?.invoke(item.primary.id, answer) },
+                                        onOpenInTermux = onOpenInTermux,
+                                        onRerunTermuxCommand = onRerunTermuxCommand,
+                                        onOpenFileInEditor = onOpenFileInEditor,
+                                        onCopied = onCopied
                                     )
                                 }
-                            }
-                            visibleItems.forEach { item ->
-                                ToolExecutionCard(
-                                    execution = item.primary,
-                                    repeatCount = item.repeatCount,
-                                    onAnswerQuestion = { answer -> onAnswerQuestion?.invoke(item.primary.id, answer) },
-                                    onOpenInTermux = onOpenInTermux,
-                                    onRerunTermuxCommand = onRerunTermuxCommand,
-                                    onCopied = onCopied
-                                )
                             }
                         }
                     }
@@ -312,6 +331,7 @@ private fun ToolGroupSegmentView(
                 onAnswerQuestion = { answer -> onAnswerQuestion?.invoke(activeTrailing.primary.id, answer) },
                 onOpenInTermux = onOpenInTermux,
                 onRerunTermuxCommand = onRerunTermuxCommand,
+                onOpenFileInEditor = onOpenFileInEditor,
                 onCopied = onCopied
             )
         }
@@ -333,15 +353,14 @@ private fun AnsweredQuestionSummaryRow(
     var expanded by remember(execution.id) { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, atonColors.subtleBorder),
         modifier = modifier
             .fillMaxWidth()
             .clickable { expanded = !expanded }
             .testTag("answered_question_summary_${execution.id}")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -351,7 +370,7 @@ private fun AnsweredQuestionSummaryRow(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
                     tint = atonColors.success,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
                     text = "Answered: $answerPreview",
@@ -466,8 +485,8 @@ fun CommandExecutionCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("tool_execution_card_${execution.id}"),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        color = atonColors.codeSurface,
         border = BorderStroke(
             1.dp,
             if (!isInProgress && !isSuccess) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
@@ -475,7 +494,7 @@ fun CommandExecutionCard(
         )
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -487,16 +506,16 @@ fun CommandExecutionCard(
             ) {
                 if (isInProgress) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(15.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary
                     )
                 } else {
                     Icon(
-                        imageVector = if (isSuccess) Icons.Rounded.Check else Icons.Rounded.Close,
+                        imageVector = Icons.Rounded.Terminal,
                         contentDescription = null,
-                        tint = if (isSuccess) atonColors.success else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(15.dp)
+                        tint = if (isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 Text(
@@ -507,108 +526,103 @@ fun CommandExecutionCard(
                     } else {
                         "Ran command"
                     },
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.secondary
-                )
-                Text(
-                    text = commandText,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (commandExpanded) 6 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 if (durationLabel != null) {
                     Text(
                         text = durationLabel,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = AtonMonoTypography.small,
                         color = if (isInProgress) MaterialTheme.colorScheme.primary else atonColors.mutedText
                     )
                 }
+                Spacer(modifier = Modifier.weight(1f))
                 if (parsedExitCode != null) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (parsedExitCode == 0) atonColors.successContainer else MaterialTheme.colorScheme.errorContainer
-                    ) {
-                        Text(
-                            text = "Exit $parsedExitCode",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (parsedExitCode == 0) atonColors.success else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    StatusChip(
+                        text = "exit $parsedExitCode",
+                        tone = if (parsedExitCode == 0) StatusChipTone.SUCCESS else StatusChipTone.ERROR
+                    )
                 }
             }
 
-            if (displayOutputText.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = atonColors.codeSurface,
-                    border = BorderStroke(1.dp, atonColors.subtleBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                            .verticalScroll(scrollState)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (parsedStdout != null || parsedStderr != null) {
-                            if (!parsedStdout.isNullOrBlank()) {
-                                Text(
-                                    text = parsedStdout,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            if (!parsedStderr.isNullOrBlank()) {
-                                Text(
-                                    text = "[stderr]\n$parsedStderr",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (commandExpanded) Modifier.heightIn(max = 260.dp)
+                        else Modifier.heightIn(max = 150.dp)
+                    )
+                    .verticalScroll(scrollState)
+                    .horizontalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "$ $commandText",
+                    style = AtonMonoTypography.medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (commandExpanded) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (displayOutputText.isNotBlank()) {
+                    if (parsedStdout != null || parsedStderr != null) {
+                        if (!parsedStdout.isNullOrBlank()) {
                             Text(
-                                text = displayOutputText,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (!isInProgress && !isSuccess) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                fontSize = 11.5.sp
+                                text = parsedStdout,
+                                style = AtonMonoTypography.small,
+                                color = atonColors.mutedText,
+                                maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        if (!parsedStderr.isNullOrBlank()) {
+                            Text(
+                                text = "[stderr]\n$parsedStderr",
+                                style = AtonMonoTypography.small,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = displayOutputText,
+                            style = AtonMonoTypography.small,
+                            color = if (!isInProgress && !isSuccess) MaterialTheme.colorScheme.error else atonColors.mutedText,
+                            maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                } else if (isInProgress) {
+                    Text(
+                        text = "Streaming output…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = atonColors.mutedText
+                    )
                 }
-            } else if (isInProgress) {
-                Text(
-                    text = "Streaming output…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = atonColors.mutedText
-                )
             }
+
+            HorizontalDivider(color = atonColors.subtleBorder)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(commandText))
-                        onCopied?.invoke("Command copied")
+                        clipboard.setText(AnnotatedString(fullOutputText.ifBlank { commandText }))
+                        onCopied?.invoke(if (fullOutputText.isNotBlank()) "Output copied" else "Command copied")
                     },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.testTag("copy_command_${execution.id}")
                 ) {
-                    Text("Copy command", style = MaterialTheme.typography.labelSmall)
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Copy", style = MaterialTheme.typography.labelSmall)
                 }
                 if (fullOutputText.isNotBlank()) {
                     TextButton(
@@ -626,9 +640,16 @@ fun CommandExecutionCard(
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.testTag("expand_output_${execution.id}")
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
                         Text("Expand", style = MaterialTheme.typography.labelSmall)
                     }
                 }
+                Spacer(modifier = Modifier.weight(1f))
                 if (!isInProgress && onRerunTermuxCommand != null && execution.toolName.startsWith("termux_")) {
                     TextButton(
                         onClick = { onRerunTermuxCommand(commandText, workingDir) },
@@ -654,11 +675,12 @@ fun CommandExecutionCard(
     if (showFullDialog) {
         AlertDialog(
             onDismissRequest = { showFullDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = {
                 Text(
                     text = commandText,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = AtonMonoTypography.medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -666,8 +688,7 @@ fun CommandExecutionCard(
             text = {
                 Text(
                     text = fullOutputText.ifBlank { "No output" },
-                    fontFamily = JetBrainsMonoFontFamily,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = AtonMonoTypography.small,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 360.dp)
@@ -676,12 +697,13 @@ fun CommandExecutionCard(
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         clipboard.setText(AnnotatedString(fullOutputText))
                         onCopied?.invoke("Output copied")
                         showFullDialog = false
-                    }
+                    },
+                    shape = RoundedCornerShape(12.dp)
                 ) { Text("Copy output") }
             },
             dismissButton = {
@@ -695,9 +717,11 @@ fun CommandExecutionCard(
 fun ToolExecutionCard(
     execution: ToolExecutionEntity,
     repeatCount: Int = 1,
+    embeddedInGroup: Boolean = false,
     onAnswerQuestion: ((String) -> Unit)? = null,
     onOpenInTermux: ((command: String, workingDirectory: String?) -> Unit)? = null,
     onRerunTermuxCommand: ((command: String, workingDirectory: String?) -> Unit)? = null,
+    onOpenFileInEditor: ((relativePath: String, lineNumber: Int?) -> Unit)? = null,
     onCopied: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -785,16 +809,39 @@ fun ToolExecutionCard(
         }
         if (repeatCount > 1 && base.isNotBlank()) "$base x$repeatCount" else base
     }
+    val isEditableFileTool = execution.toolName in FILE_EDITOR_TOOL_NAMES
+    val editorTargetPath = remember(execution.toolName, execution.targetPath, isEditableFileTool) {
+        if (isEditableFileTool) execution.targetPath?.trim()?.takeIf { it.isNotEmpty() } else null
+    }
+    val editorTargetLine = remember(execution.argumentsJson, isEditableFileTool) {
+        if (!isEditableFileTool) null
+        else runCatching {
+            val obj = kotlinx.serialization.json.Json.parseToJsonElement(execution.argumentsJson) as? kotlinx.serialization.json.JsonObject
+            (obj?.get("start_line") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: (obj?.get("line_number") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        }.getOrNull()
+    }
+    val diffPreviewLines = remember(execution.toolName, execution.resultText, isSuccess) {
+        if (isSuccess && execution.toolName in FILE_DIFF_TOOL_NAMES) {
+            extractDiffPreviewLines(execution.resultText)
+        } else {
+            emptyList()
+        }
+    }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("tool_execution_card_${execution.id}"),
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, atonColors.subtleBorder)
+        shape = RoundedCornerShape(if (embeddedInGroup) 8.dp else 12.dp),
+        color = if (embeddedInGroup) Color.Transparent else MaterialTheme.colorScheme.surface
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = if (embeddedInGroup) 4.dp else 14.dp,
+                vertical = if (embeddedInGroup) 7.dp else 10.dp
+            )
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -818,14 +865,14 @@ fun ToolExecutionCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = displayToolName,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.secondary
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 if (targetOrSummary.isNotBlank()) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = targetOrSummary,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AtonMonoTypography.medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -838,30 +885,88 @@ fun ToolExecutionCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "${liveElapsedSec}s",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = AtonMonoTypography.small,
                         color = MaterialTheme.colorScheme.primary
                     )
                 } else if (parsedExitCode != null) {
                     Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (parsedExitCode == 0) atonColors.successContainer else MaterialTheme.colorScheme.errorContainer
-                    ) {
-                        Text(
-                            text = "Exit $parsedExitCode",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (parsedExitCode == 0) atonColors.success else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    StatusChip(
+                        text = "exit $parsedExitCode",
+                        tone = if (parsedExitCode == 0) StatusChipTone.SUCCESS else StatusChipTone.ERROR,
+                        monospace = true
+                    )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                     contentDescription = if (expanded) "Collapse" else "Expand",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    tint = atonColors.mutedText,
+                    modifier = Modifier.size(16.dp)
                 )
+            }
+
+            if (diffPreviewLines.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = atonColors.codeSurface,
+                    border = BorderStroke(1.dp, atonColors.subtleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .testTag("tool_diff_preview_${execution.id}")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        diffPreviewLines.forEach { diffLine ->
+                            val lineColor = when {
+                                diffLine.startsWith("+") -> atonColors.success
+                                diffLine.startsWith("-") -> MaterialTheme.colorScheme.error
+                                diffLine.startsWith("@@") -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Text(
+                                text = diffLine,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.sp,
+                                color = lineColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isInProgress && editorTargetPath != null && onOpenFileInEditor != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = { onOpenFileInEditor(editorTargetPath, editorTargetLine) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_in_editor_${execution.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (editorTargetLine != null) "Open in editor · L$editorTargetLine" else "Open in editor",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             }
 
             val isTermuxTool = execution.toolName.startsWith("termux_", ignoreCase = true)
@@ -876,9 +981,8 @@ fun ToolExecutionCard(
                 var showTermuxDetails by remember(execution.id) { mutableStateOf(false) }
 
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp)
@@ -1177,42 +1281,40 @@ fun QuestionCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("interactive_question_card"),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, atonColors.subtleBorder)
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = prompt,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
             if (visibleOptions.isNotEmpty()) {
                 androidx.compose.foundation.layout.FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     visibleOptions.forEach { option ->
                         Surface(
                             onClick = { onSelectOption(option) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier
                                 .testTag("question_option_${option.take(15).lowercase().replace(" ", "_")}")
                         ) {
                             Text(
                                 text = option,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp)
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp)
                             )
                         }
                     }
@@ -1222,28 +1324,28 @@ fun QuestionCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.weight(1f)
                 ) {
                     androidx.compose.foundation.text.BasicTextField(
                         value = customAnswer,
                         onValueChange = { customAnswer = it },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                             .testTag("question_custom_input"),
                         decorationBox = { innerTextField ->
                             if (customAnswer.isEmpty()) {
                                 Text(
                                     text = "Custom answer…",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = atonColors.mutedText
                                 )
                             }
@@ -1252,7 +1354,7 @@ fun QuestionCard(
                     )
                 }
 
-                androidx.compose.material3.Button(
+                Button(
                     onClick = {
                         if (customAnswer.isNotBlank()) {
                             onSubmitCustomAnswer(customAnswer.trim())
@@ -1260,24 +1362,22 @@ fun QuestionCard(
                         }
                     },
                     enabled = customAnswer.isNotBlank(),
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .height(38.dp)
-                        .testTag("question_send_button")
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("question_send_button")
                 ) {
-                    Text("Send", style = MaterialTheme.typography.labelMedium)
+                    Text("Send", style = MaterialTheme.typography.labelLarge)
                 }
 
                 TextButton(
                     onClick = onSkip,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("question_skip_button")
                 ) {
                     Text(
                         text = "Skip",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -1442,6 +1542,26 @@ private fun parseQuestionArguments(raw: String): Pair<String, List<String>> {
     }.getOrDefault("Question" to emptyList())
 }
 
+private val FILE_EDITOR_TOOL_NAMES = setOf(
+    "read_file", "read_file_range", "write_file", "create_file", "replace_text", "insert_text"
+)
+
+private val FILE_DIFF_TOOL_NAMES = setOf(
+    "write_file", "create_file", "replace_text", "insert_text"
+)
+
+internal fun extractDiffPreviewLines(resultText: String, maxLines: Int = 12): List<String> {
+    if (resultText.isBlank()) return emptyList()
+    return resultText.lineSequence()
+        .filter { line ->
+            line.startsWith("@@") ||
+                (line.startsWith("+") && !line.startsWith("+++")) ||
+                (line.startsWith("-") && !line.startsWith("---"))
+        }
+        .take(maxLines)
+        .toList()
+}
+
 private fun parseShellCommandArguments(raw: String, fallbackDir: String?): Pair<String, String?>? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
@@ -1475,17 +1595,12 @@ fun ChatMessage(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(if (isUser) 0.88f else 0.98f),
-            shape = MaterialTheme.shapes.medium,
+            shape = MaterialTheme.shapes.large,
             color = when {
                 message.isError -> MaterialTheme.colorScheme.errorContainer
                 isUser -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                 else -> MaterialTheme.colorScheme.surface
-            },
-            border = BorderStroke(
-                1.dp,
-                if (message.isError) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                else atonColors.subtleBorder
-            )
+            }
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Row(
@@ -1546,6 +1661,8 @@ fun PermissionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Security,
@@ -1555,7 +1672,7 @@ fun PermissionDialog(
         },
         title = {
             Text(
-                text = "Permission Required",
+                text = "Permission required",
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -1567,13 +1684,13 @@ fun PermissionDialog(
                 )
                 if (targetDetail.isNotBlank()) {
                     Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp),
+                        color = LocalAtonColors.current.codeSurface,
                         border = BorderStroke(1.dp, LocalAtonColors.current.subtleBorder)
                     ) {
                         Text(
                             text = targetDetail,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AtonMonoTypography.small,
                             modifier = Modifier.padding(10.dp)
                         )
                     }
@@ -1594,8 +1711,9 @@ fun PermissionDialog(
                 ) {
                     Text("Allow once")
                 }
-                TextButton(
+                Button(
                     onClick = { onDecision(PermissionDecision.ALWAYS_ALLOW) },
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("permission_always_allow_button")
                 ) {
                     Text("Always allow")

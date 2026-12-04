@@ -47,28 +47,54 @@ data class SyntaxThemePalette(
     val number: Color,
     val typeOrTag: Color,
     val searchHighlightBg: Color,
-    val activeMatchBg: Color
+    val activeMatchBg: Color,
+    val whitespace: Color = Color(0x55868A91),
+    val bracketMatchBg: Color = Color(0xFF43454A),
+    val function: Color = Color(0xFF56A8F5),
+    val property: Color = Color(0xFFC77DBB),
+    val htmlTag: Color = Color(0xFFD5B778),
+    val attributeOrAnnotation: Color = Color(0xFFB3AE60),
+    val defaultText: Color = Color(0xFFBCBEC4),
+    val todo: Color = Color(0xFF56A8F5)
 ) {
     companion object {
         fun forDarkMode(isDark: Boolean): SyntaxThemePalette = if (isDark) {
+            // New Darcula dark palette
             SyntaxThemePalette(
-                keyword = Color(0xFF93C5FD),
-                string = Color(0xFF86EFAC),
-                comment = Color(0xFF64748B),
-                number = Color(0xFFFCD34D),
-                typeOrTag = Color(0xFF67E8F9),
-                searchHighlightBg = Color(0x55F59E0B),
-                activeMatchBg = Color(0xAAF59E0B)
+                keyword = Color(0xFFCF8E6D),
+                string = Color(0xFF6AAB73),
+                comment = Color(0xFF7A7E85),
+                number = Color(0xFF2AACB8),
+                typeOrTag = Color(0xFFD5B778),
+                searchHighlightBg = Color(0x55F2C55C),
+                activeMatchBg = Color(0xAAF2C55C),
+                whitespace = Color(0x55868A91),
+                bracketMatchBg = Color(0xFF43454A),
+                function = Color(0xFF56A8F5),
+                property = Color(0xFFC77DBB),
+                htmlTag = Color(0xFFD5B778),
+                attributeOrAnnotation = Color(0xFFB3AE60),
+                defaultText = Color(0xFFBCBEC4),
+                todo = Color(0xFF56A8F5)
             )
         } else {
+            // IntelliJ Light palette
             SyntaxThemePalette(
-                keyword = Color(0xFF1D4ED8),
-                string = Color(0xFF15803D),
-                comment = Color(0xFF64748B),
-                number = Color(0xFFB45309),
-                typeOrTag = Color(0xFF0E7490),
+                keyword = Color(0xFF0033B3),
+                string = Color(0xFF067D17),
+                comment = Color(0xFF8C8C8C),
+                number = Color(0xFF1750EB),
+                typeOrTag = Color(0xFF0033B3),
                 searchHighlightBg = Color(0x55F59E0B),
-                activeMatchBg = Color(0x99F59E0B)
+                activeMatchBg = Color(0x99F59E0B),
+                whitespace = Color(0x556C707E),
+                bracketMatchBg = Color(0xFFDBEAFE),
+                function = Color(0xFF00627A),
+                property = Color(0xFF871094),
+                htmlTag = Color(0xFF0033B3),
+                attributeOrAnnotation = Color(0xFF174AD4),
+                defaultText = Color(0xFF080808),
+                todo = Color(0xFF008DDE)
             )
         }
     }
@@ -78,17 +104,84 @@ class SyntaxVisualTransformation(
     private val language: CodeLanguage,
     private val palette: SyntaxThemePalette,
     private val searchQuery: String = "",
-    private val activeMatchIndex: Int = -1
+    private val activeMatchIndex: Int = -1,
+    private val showWhitespace: Boolean = false,
+    private val searchMatchesOverride: List<IntRange>? = null,
+    private val matchedBrackets: Pair<Int, Int>? = null,
+    private val collapsedFolds: List<CollapsedFoldSpan> = emptyList()
 ) : VisualTransformation {
+    private var cachedRawText: String? = null
+    private var cachedBaseHighlighted: AnnotatedString? = null
+
     override fun filter(text: AnnotatedString): TransformedText {
-        val highlighted = SyntaxHighlighter.highlight(
-            code = text.text,
-            language = language,
+        val raw = text.text
+        val base = if (cachedRawText == raw && cachedBaseHighlighted != null) {
+            cachedBaseHighlighted!!
+        } else {
+            SyntaxHighlighter.highlight(
+                code = raw,
+                language = language,
+                palette = palette,
+                searchQuery = "",
+                activeMatchIndex = -1,
+                showWhitespace = showWhitespace,
+                searchMatchesOverride = emptyList(),
+                matchedBrackets = null
+            ).also {
+                cachedRawText = raw
+                cachedBaseHighlighted = it
+            }
+        }
+        val highlighted = SyntaxHighlighter.applyOverlaysOnly(
+            base = base,
+            code = raw,
+            query = searchQuery,
+            activeMatchIndex = activeMatchIndex,
             palette = palette,
-            searchQuery = searchQuery,
-            activeMatchIndex = activeMatchIndex
+            searchMatchesOverride = searchMatchesOverride,
+            matchedBrackets = matchedBrackets
         )
-        return TransformedText(highlighted, OffsetMapping.Identity)
+        if (collapsedFolds.isEmpty()) {
+            return TransformedText(highlighted, OffsetMapping.Identity)
+        }
+        val validFolds = collapsedFolds.filter {
+            it.startOffset in 0..raw.length && it.endOffset in (it.startOffset + 1)..raw.length
+        }
+        if (validFolds.isEmpty()) {
+            return TransformedText(highlighted, OffsetMapping.Identity)
+        }
+        val placeholder = CodeFoldingEngine.FOLD_PLACEHOLDER
+        val folded = buildAnnotatedString {
+            var cursor = 0
+            for (span in validFolds) {
+                if (span.startOffset < cursor) continue
+                if (span.startOffset > cursor) {
+                    append(highlighted.subSequence(cursor, span.startOffset))
+                }
+                val phStart = length
+                append(placeholder)
+                addStyle(
+                    SpanStyle(
+                        color = palette.comment,
+                        background = palette.bracketMatchBg,
+                        fontStyle = FontStyle.Italic
+                    ),
+                    phStart,
+                    phStart + placeholder.length
+                )
+                cursor = span.endOffset
+            }
+            if (cursor < highlighted.length) {
+                append(highlighted.subSequence(cursor, highlighted.length))
+            }
+        }
+        val mapping = FoldOffsetMapping(
+            rawLength = raw.length,
+            transLength = folded.length,
+            spans = validFolds,
+            placeholderLength = placeholder.length
+        )
+        return TransformedText(folded, mapping)
     }
 }
 
@@ -116,24 +209,54 @@ object SyntaxHighlighter {
     private val numberRegex = Regex("\\b\\d+(\\.\\d+)?\\b")
     private val hashCommentRegex = Regex("#.*")
     private val tagRegex = Regex("</?[a-zA-Z0-9_:-]+|/?>")
+    private val htmlAttrRegex = Regex("\\b([a-zA-Z_:][a-zA-Z0-9_.:-]*)\\s*=")
     private val mdHeadingRegex = Regex("(?m)^#{1,6}\\s.*$")
     private val annotationRegex = Regex("@[A-Za-z_][A-Za-z0-9_]*")
+    private val functionCallRegex = Regex("\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()")
+    private val propertyAccessRegex = Regex("\\.([A-Za-z_][A-Za-z0-9_]*)\\b")
+    private val jsonKeyRegex = Regex("\"([^\"\\\\\\n]{1,120})\"\\s*:")
+    private val todoRegex = Regex("\\b(TODO|FIXME)\\b", RegexOption.IGNORE_CASE)
 
     fun highlight(
         code: String,
         language: CodeLanguage,
         palette: SyntaxThemePalette,
         searchQuery: String = "",
-        activeMatchIndex: Int = -1
+        activeMatchIndex: Int = -1,
+        showWhitespace: Boolean = false,
+        searchMatchesOverride: List<IntRange>? = null,
+        matchedBrackets: Pair<Int, Int>? = null
     ): AnnotatedString {
         if (code.isEmpty()) return AnnotatedString("")
+        val displayCode = if (!showWhitespace) {
+            code
+        } else {
+            buildString(code.length) {
+                for (ch in code) {
+                    when (ch) {
+                        ' ' -> append('·')
+                        '\t' -> append('→')
+                        else -> append(ch)
+                    }
+                }
+            }
+        }
         // Guard very large inputs so typing and chat scrolling stay fast and stack-safe
         if (code.length > MAX_HIGHLIGHT_LENGTH) {
-            return applySearchHighlights(AnnotatedString(code), code, searchQuery, activeMatchIndex, palette)
+            return applyOverlayHighlights(
+                base = AnnotatedString(displayCode),
+                code = code,
+                query = searchQuery,
+                activeMatchIndex = activeMatchIndex,
+                palette = palette,
+                searchMatchesOverride = searchMatchesOverride,
+                matchedBrackets = matchedBrackets
+            )
         }
 
         val base = runCatching {
-            val builder = AnnotatedString.Builder(code)
+            val builder = AnnotatedString.Builder(displayCode)
+            builder.addStyle(SpanStyle(color = palette.defaultText), 0, displayCode.length)
 
             when (language) {
                 CodeLanguage.MARKDOWN -> {
@@ -146,18 +269,50 @@ object SyntaxHighlighter {
                     }
                 }
                 CodeLanguage.HTML, CodeLanguage.XML -> {
-                    tagRegex.findAll(code).forEach {
-                        builder.addStyle(SpanStyle(color = palette.typeOrTag), it.range.first, it.range.last + 1)
+                    htmlAttrRegex.findAll(code).forEach { match ->
+                        val g = match.groups[1]
+                        if (g != null) {
+                            builder.addStyle(
+                                SpanStyle(color = palette.attributeOrAnnotation),
+                                g.range.first,
+                                g.range.last + 1
+                            )
+                        }
                     }
-                    scanDelimitedRanges(code, "<!--", "-->").forEach { range ->
+                    tagRegex.findAll(code).forEach {
+                        builder.addStyle(SpanStyle(color = palette.htmlTag), it.range.first, it.range.last + 1)
+                    }
+                }
+                CodeLanguage.JSON -> {
+                    commonKeywords[language]?.findAll(code)?.forEach {
                         builder.addStyle(
-                            SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic),
-                            range.first,
-                            range.last + 1
+                            SpanStyle(color = palette.keyword, fontWeight = FontWeight.Medium),
+                            it.range.first,
+                            it.range.last + 1
                         )
                     }
                 }
                 else -> {
+                    propertyAccessRegex.findAll(code).forEach { match ->
+                        val g = match.groups[1]
+                        if (g != null) {
+                            builder.addStyle(
+                                SpanStyle(color = palette.property),
+                                g.range.first,
+                                g.range.last + 1
+                            )
+                        }
+                    }
+                    functionCallRegex.findAll(code).forEach { match ->
+                        val g = match.groups[1]
+                        if (g != null) {
+                            builder.addStyle(
+                                SpanStyle(color = palette.function),
+                                g.range.first,
+                                g.range.last + 1
+                            )
+                        }
+                    }
                     commonKeywords[language]?.findAll(code)?.forEach {
                         builder.addStyle(
                             SpanStyle(color = palette.keyword, fontWeight = FontWeight.Medium),
@@ -166,7 +321,11 @@ object SyntaxHighlighter {
                         )
                     }
                     annotationRegex.findAll(code).forEach {
-                        builder.addStyle(SpanStyle(color = palette.typeOrTag), it.range.first, it.range.last + 1)
+                        builder.addStyle(
+                            SpanStyle(color = palette.attributeOrAnnotation),
+                            it.range.first,
+                            it.range.last + 1
+                        )
                     }
                 }
             }
@@ -177,13 +336,27 @@ object SyntaxHighlighter {
             scanQuotedStringRanges(code).forEach { range ->
                 builder.addStyle(SpanStyle(color = palette.string), range.first, range.last + 1)
             }
+            if (language == CodeLanguage.JSON) {
+                jsonKeyRegex.findAll(code).forEach { match ->
+                    val g = match.groups[1]
+                    if (g != null) {
+                        builder.addStyle(
+                            SpanStyle(color = palette.property),
+                            (g.range.first - 1).coerceAtLeast(0),
+                            (g.range.last + 2).coerceAtMost(code.length)
+                        )
+                    }
+                }
+            }
 
             val commentRanges: List<IntRange> = when (language) {
                 CodeLanguage.PYTHON, CodeLanguage.YAML ->
                     hashCommentRegex.findAll(code).map { it.range }.toList()
                 CodeLanguage.SQL ->
                     scanLineAndBlockCommentRanges(code, linePrefix = "--")
-                CodeLanguage.JSON, CodeLanguage.HTML, CodeLanguage.XML, CodeLanguage.MARKDOWN, CodeLanguage.TEXT ->
+                CodeLanguage.HTML, CodeLanguage.XML ->
+                    scanDelimitedRanges(code, "<!--", "-->")
+                CodeLanguage.JSON, CodeLanguage.MARKDOWN, CodeLanguage.TEXT ->
                     emptyList()
                 else ->
                     scanLineAndBlockCommentRanges(code, linePrefix = "//")
@@ -194,13 +367,47 @@ object SyntaxHighlighter {
                     range.first,
                     range.last + 1
                 )
+                val slice = code.substring(range.first, range.last + 1)
+                todoRegex.findAll(slice).forEach { todoMatch ->
+                    builder.addStyle(
+                        SpanStyle(
+                            color = palette.todo,
+                            fontWeight = FontWeight.Bold,
+                            fontStyle = FontStyle.Italic
+                        ),
+                        range.first + todoMatch.range.first,
+                        range.first + todoMatch.range.last + 1
+                    )
+                }
+            }
+
+            if (showWhitespace) {
+                var i = 0
+                while (i < code.length) {
+                    val ch = code[i]
+                    if (ch == ' ' || ch == '\t') {
+                        val start = i
+                        while (i < code.length && (code[i] == ' ' || code[i] == '\t')) i++
+                        builder.addStyle(SpanStyle(color = palette.whitespace), start, i)
+                    } else {
+                        i++
+                    }
+                }
             }
 
             builder.toAnnotatedString()
         }.getOrElse {
-            AnnotatedString(code)
+            AnnotatedString(displayCode)
         }
-        return applySearchHighlights(base, code, searchQuery, activeMatchIndex, palette)
+        return applyOverlayHighlights(
+            base = base,
+            code = code,
+            query = searchQuery,
+            activeMatchIndex = activeMatchIndex,
+            palette = palette,
+            searchMatchesOverride = searchMatchesOverride,
+            matchedBrackets = matchedBrackets
+        )
     }
 
     private fun scanQuotedStringRanges(code: String): List<IntRange> {
@@ -231,7 +438,6 @@ object SyntaxHighlighter {
                     i++
                 }
                 if (!closed) {
-                    // Unclosed string literal on line: highlight safely without backtracking
                     ranges.add(start until i)
                 }
             } else {
@@ -248,7 +454,6 @@ object SyntaxHighlighter {
         while (i < len) {
             val ch = code[i]
             if (ch == '"' || ch == '\'') {
-                // Skip string literals so // or /* inside strings are not treated as comments
                 i++
                 while (i < len) {
                     val cur = code[i]
@@ -302,21 +507,60 @@ object SyntaxHighlighter {
         return ranges
     }
 
-    private fun applySearchHighlights(
+    fun applyOverlaysOnly(
         base: AnnotatedString,
         code: String,
         query: String,
         activeMatchIndex: Int,
-        palette: SyntaxThemePalette
+        palette: SyntaxThemePalette,
+        searchMatchesOverride: List<IntRange>?,
+        matchedBrackets: Pair<Int, Int>?
+    ): AnnotatedString = applyOverlayHighlights(
+        base = base,
+        code = code,
+        query = query,
+        activeMatchIndex = activeMatchIndex,
+        palette = palette,
+        searchMatchesOverride = searchMatchesOverride,
+        matchedBrackets = matchedBrackets
+    )
+
+    private fun applyOverlayHighlights(
+        base: AnnotatedString,
+        code: String,
+        query: String,
+        activeMatchIndex: Int,
+        palette: SyntaxThemePalette,
+        searchMatchesOverride: List<IntRange>?,
+        matchedBrackets: Pair<Int, Int>?
     ): AnnotatedString {
-        if (query.isEmpty()) return base
-        val matches = findMatchRanges(code, query)
-        if (matches.isEmpty()) return base
+        val matches = searchMatchesOverride ?: if (query.isEmpty()) emptyList() else findMatchRanges(code, query)
+        if (matches.isEmpty() && matchedBrackets == null) return base
         return buildAnnotatedString {
             append(base)
             matches.forEachIndexed { idx, range ->
-                val bg = if (idx == activeMatchIndex) palette.activeMatchBg else palette.searchHighlightBg
-                addStyle(SpanStyle(background = bg), range.first, range.last + 1)
+                val safeStart = range.first.coerceIn(0, code.length)
+                val safeEnd = (range.last + 1).coerceIn(safeStart, code.length)
+                if (safeStart < safeEnd) {
+                    val bg = if (idx == activeMatchIndex) palette.activeMatchBg else palette.searchHighlightBg
+                    addStyle(SpanStyle(background = bg), safeStart, safeEnd)
+                }
+            }
+            matchedBrackets?.let { (firstIdx, secondIdx) ->
+                if (firstIdx in code.indices) {
+                    addStyle(
+                        SpanStyle(background = palette.bracketMatchBg, fontWeight = FontWeight.Bold),
+                        firstIdx,
+                        firstIdx + 1
+                    )
+                }
+                if (secondIdx in code.indices) {
+                    addStyle(
+                        SpanStyle(background = palette.bracketMatchBg, fontWeight = FontWeight.Bold),
+                        secondIdx,
+                        secondIdx + 1
+                    )
+                }
             }
         }
     }

@@ -8,7 +8,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +46,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -82,6 +82,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +102,7 @@ import com.atoncode.app.core.ui.components.TermuxAccessChangeApprovalCard
 import com.atoncode.app.core.ui.components.TermuxGuidedSetupCard
 import com.atoncode.app.core.ui.components.TermuxInteractiveCommandCard
 import com.atoncode.app.core.ui.components.TermuxUpdateCard
+import com.atoncode.app.core.ui.theme.AtonMonoTypography
 import com.atoncode.app.core.ui.theme.LocalAtonColors
 import com.atoncode.app.data.repository.TermuxChatEvent
 import com.atoncode.app.domain.model.AgentMode
@@ -137,6 +141,9 @@ fun SessionDetailScreen(
     onOpenModels: (String) -> Unit,
     onOpenSettings: () -> Unit = onOpenProviders,
     onOpenProjectFiles: (String) -> Unit = {},
+    onOpenProjectFileInEditor: (projectId: String, relativePath: String, lineNumber: Int?) -> Unit = { pid, _, _ ->
+        onOpenProjectFiles(pid)
+    },
     onOpenInTermux: (command: String, workingDirectory: String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
@@ -148,6 +155,9 @@ fun SessionDetailScreen(
     val selectedModelId by viewModel.selectedModelId.collectAsStateWithLifecycle()
     val isRefreshingModels by viewModel.isRefreshingModels.collectAsStateWithLifecycle()
     val session = uiState.session
+    val openFileInEditorForSession: ((String, Int?) -> Unit)? = session?.projectId
+        ?.takeIf { it.isNotBlank() }
+        ?.let { pid -> { relPath, line -> onOpenProjectFileInEditor(pid, relPath, line) } }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val atonColors = LocalAtonColors.current
@@ -156,9 +166,19 @@ fun SessionDetailScreen(
     val listState = rememberLazyListState()
 
     var inputText by remember { mutableStateOf("") }
+    val pendingDrafts by viewModel.pendingComposerDrafts.collectAsStateWithLifecycle()
+    val pendingDraft = session?.id?.let { pendingDrafts[it] }
+    LaunchedEffect(pendingDraft) {
+        if (!pendingDraft.isNullOrBlank()) {
+            viewModel.consumePendingComposerDraft()?.let { draft ->
+                inputText = if (inputText.isBlank()) draft else "$inputText\n\n$draft"
+            }
+        }
+    }
     var showModelPicker by remember { mutableStateOf(false) }
     var showAdvancedModelDialog by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
+    var showAgentModePicker by remember { mutableStateOf(false) }
     var showPermissionModePicker by remember { mutableStateOf(false) }
     var showCopyFromProjectDialog by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -300,58 +320,84 @@ fun SessionDetailScreen(
                 },
                 title = {
                     val totalTokens = session?.totalTokensUsed ?: 0
+                    val headerTermuxStatus = uiState.termuxStatus?.status
+                    val headerTermuxDotColor = when (headerTermuxStatus) {
+                        TermuxStatus.READY -> atonColors.success
+                        TermuxStatus.NOT_INSTALLED -> MaterialTheme.colorScheme.error
+                        TermuxStatus.INSTALLED_NO_PERMISSION,
+                        TermuxStatus.INSTALLED_NOT_ALLOWED,
+                        null -> atonColors.warning
+                    }
                     Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                        Text(
+                            text = session?.projectName?.takeIf { it.isNotBlank() }
+                                ?: session?.title?.takeIf { it.isNotBlank() }
+                                ?: "Chat",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = session?.projectName?.takeIf { it.isNotBlank() }
-                                    ?: session?.title?.takeIf { it.isNotBlank() }
-                                    ?: "Chat",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showModelPicker = true }
+                                    .testTag("model_selector_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = modelPillLabel,
+                                        style = AtonMonoTypography.small,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Choose model",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             if (totalTokens > 0) {
                                 Text(
                                     text = "${formatTokenCount(totalTokens)} tok",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = AtonMonoTypography.small,
+                                    color = atonColors.mutedText,
                                     maxLines = 1
                                 )
                             }
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            border = BorderStroke(1.dp, atonColors.subtleBorder),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showModelPicker = true }
-                                .testTag("model_selector_pill")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        viewModel.recheckTermux(probe = true, showGuidedCard = true)
+                                    }
+                                    .semantics {
+                                        contentDescription = "Termux status"
+                                    }
+                                    .testTag("topbar_termux_status_dot")
                             ) {
-                                Text(
-                                    text = modelPillLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Choose model",
-                                    modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(headerTermuxDotColor)
                                 )
                             }
                         }
@@ -557,6 +603,10 @@ fun SessionDetailScreen(
                 fallbackNotice = uiState.fallbackNotice,
                 commands = uiState.commands,
                 projectFiles = uiState.projectFiles,
+                agentMode = currentMode,
+                permissionMode = uiState.permissionMode,
+                onOpenAgentModePicker = { showAgentModePicker = true },
+                onOpenPermissionModePicker = { showPermissionModePicker = true },
                 onPickImage = {
                     if (uiState.imageSupport.isSupported) {
                         photoPickerLauncher.launch(
@@ -599,9 +649,8 @@ fun SessionDetailScreen(
             ) {
                 if (uiState.sessionLoadError != null) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(24.dp)
@@ -623,7 +672,7 @@ fun SessionDetailScreen(
                                 text = uiState.sessionLoadError ?: "Could not load this session",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
                                 textAlign = TextAlign.Center
                             )
                             Row(
@@ -632,11 +681,12 @@ fun SessionDetailScreen(
                             ) {
                                 Button(
                                     onClick = viewModel::retryLoadSession,
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.testTag("session_retry_button")
                                 ) {
                                     Text("Retry")
                                 }
-                                OutlinedButton(
+                                TextButton(
                                     onClick = { showDeleteDialog = true },
                                     modifier = Modifier.testTag("session_delete_error_button")
                                 ) {
@@ -696,7 +746,7 @@ fun SessionDetailScreen(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .clickable {
                                         if (suggestion == "/init") {
                                             inputText = "/init "
@@ -705,9 +755,8 @@ fun SessionDetailScreen(
                                         }
                                     }
                                     .testTag("suggested_prompt_${suggestion.lowercase().replace(" ", "_").removePrefix("/")}"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, atonColors.subtleBorder)
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface
                             ) {
                                 Text(
                                     text = suggestion,
@@ -756,16 +805,16 @@ fun SessionDetailScreen(
                         uiState.activeContextNotice?.let { ctxNote ->
                             item(key = "context_window_notice") {
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
                                         text = ctxNote,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                     )
                                 }
                             }
@@ -819,6 +868,7 @@ fun SessionDetailScreen(
                                 onAnswerQuestion = { qId, answer -> viewModel.answerQuestion(qId, answer) },
                                 onOpenInTermux = onOpenInTermux,
                                 onRerunTermuxCommand = viewModel::rerunTermuxCommand,
+                                onOpenFileInEditor = openFileInEditorForSession,
                                 onCopied = { feedback -> viewModel.postFeedback(feedback) },
                                 onRetry = if (!uiState.isStreaming && msg.role == "assistant") {
                                     { viewModel.retryMessage(msg.id) }
@@ -878,6 +928,7 @@ fun SessionDetailScreen(
                                     onAnswerQuestion = { qId, answer -> viewModel.answerQuestion(qId, answer) },
                                     onOpenInTermux = onOpenInTermux,
                                     onRerunTermuxCommand = viewModel::rerunTermuxCommand,
+                                    onOpenFileInEditor = openFileInEditorForSession,
                                     onCopied = { feedback -> viewModel.postFeedback(feedback) }
                                 )
                             }
@@ -990,6 +1041,15 @@ fun SessionDetailScreen(
         )
     }
 
+    // Agent Mode Picker Bottom Sheet
+    if (showAgentModePicker) {
+        AgentModePickerDialog(
+            currentMode = currentMode,
+            onSelectMode = viewModel::setAgentMode,
+            onDismiss = { showAgentModePicker = false }
+        )
+    }
+
     // Permission Mode Picker Dialog
     if (showPermissionModePicker) {
         PermissionModePickerDialog(
@@ -1003,7 +1063,9 @@ fun SessionDetailScreen(
     if (showAutoApproveDialog) {
         AlertDialog(
             onDismissRequest = { showAutoApproveDialog = false },
-            title = { Text("Auto-approve Actions") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Auto-approve actions", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     AutoApproveOption.entries.forEach { option ->
@@ -1011,6 +1073,7 @@ fun SessionDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable { viewModel.toggleAutoApprove(option, !enabled) }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1026,7 +1089,10 @@ fun SessionDetailScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAutoApproveDialog = false }) { Text("Done") }
+                Button(
+                    onClick = { showAutoApproveDialog = false },
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("Done") }
             }
         )
     }
@@ -1041,6 +1107,7 @@ fun SessionDetailScreen(
             selectedModelId = selectedModelId,
             isRefreshingModels = isRefreshingModels,
             selectedToolCallingMode = uiState.activeToolCallingMode,
+            modelsMetadata = uiState.models,
             onSearchQueryChange = viewModel::updateModelSearchQuery,
             onSelectProviderChip = { providerId ->
                 viewModel.selectProviderFromChip(providerId) {
@@ -1113,22 +1180,26 @@ fun SessionDetailScreen(
         var renameInput by remember(session.id) { mutableStateOf(session.title) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Session") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Rename session", style = MaterialTheme.typography.titleLarge) },
             text = {
                 OutlinedTextField(
                     value = renameInput,
                     onValueChange = { renameInput = it },
                     label = { Text("Session title") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         viewModel.renameSession(renameInput)
                         showRenameDialog = false
-                    }
+                    },
+                    shape = RoundedCornerShape(12.dp)
                 ) { Text("Save") }
             },
             dismissButton = {
@@ -1142,15 +1213,22 @@ fun SessionDetailScreen(
         val sessionTitle = session?.title?.takeIf { it.isNotBlank() } ?: "this session"
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Delete Session?") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Delete session?", style = MaterialTheme.typography.titleLarge) },
             text = { Text("This permanently deletes '$sessionTitle' and its message history.") },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         viewModel.deleteSession(onDeleted = onBack)
                         showDeleteDialog = false
-                    }
-                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("Delete") }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") }
